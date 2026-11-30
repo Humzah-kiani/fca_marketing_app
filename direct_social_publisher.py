@@ -1,9 +1,24 @@
 """
-Direct Social Publisher for Streamlit  (v2: scheduling + timestamps + video/story/carousel)
+Direct Social Publisher for Streamlit  (v3: "Login with ..." OAuth + scheduling + timestamps)
 -------------------------------------------------------------------------------------------
 Official Meta Graph API (Instagram + Facebook Pages) and LinkedIn REST APIs.
+Everything here is free to use: Meta and LinkedIn do not charge for posting through their
+APIs at normal volumes. The only "cost" is five minutes creating a free Developer App on
+each platform (see OAUTH SETUP below) to get a Client ID/Secret — the same thing every
+"Login with Facebook / LinkedIn" button on the internet requires.
 
-What's new vs v1
+What's new vs v2
+  * Real "Login with Facebook/Instagram" and "Login with LinkedIn" buttons. Each user
+    clicks Connect, authenticates on the platform's OWN login page, and is redirected
+    back here with a token. This app NEVER sees, asks for, or stores anyone's password
+    — that is the entire point of OAuth, and it's also the only flow Meta/LinkedIn allow
+    for third-party posting apps. (A form that asked users to type their social-media
+    password into this app would be a phishing pattern, rejected by every platform's
+    terms of service, and is not something this module implements.)
+  * Access tokens are stored per-user (keyed by the `owner` you pass in), encrypted at
+    rest with Fernet (see APP_ENCRYPTION_KEY below), in the same SQLite file as the queue.
+  * Falls back to the old single-account secrets (META_ACCESS_TOKEN, etc.) if a user
+    hasn't connected their own account yet, so existing single-tenant deployments keep working.
   * Automatic posting: every post goes into a SQLite queue and a background scheduler
     publishes it at the scheduled time ("Publish now" = scheduled for this second).
   * Time stamping: created / scheduled / started / published timestamps are stored in
@@ -31,10 +46,35 @@ IMPORTANT - scheduler lifetime
   --worker command (e.g. systemd / Docker / pm2) next to the UI. Both share the same
   SQLite file (SCHEDULER_DB secret, default ./social_queue.db).
 
+OAUTH SETUP (one-time, free)
+  Meta (Instagram + Facebook):
+    1. developers.facebook.com -> Create App -> type "Business" -> add the "Facebook Login
+       for Business" product.
+    2. In the app's Basic Settings, copy the App ID / App Secret into META_APP_ID /
+       META_APP_SECRET below.
+    3. Under Facebook Login -> Settings, add this app's deployed URL to "Valid OAuth
+       Redirect URIs" and also put that exact URL in OAUTH_REDIRECT_URI below.
+    4. The user connecting must be an admin of a Facebook Page (free to create) and, for
+       Instagram, that Page must be linked to an Instagram Professional (Business/Creator,
+       also free) account.
+  LinkedIn:
+    1. developer.linkedin.com -> Create App -> add the "Share on LinkedIn" and "Sign In
+       with LinkedIn using OpenID Connect" products.
+    2. Copy the Client ID / Client Secret into LINKEDIN_CLIENT_ID / LINKEDIN_CLIENT_SECRET.
+    3. Add the same OAUTH_REDIRECT_URI under Auth -> OAuth 2.0 settings -> Redirect URLs.
+
 Secrets (.streamlit/secrets.toml)
-  META_ACCESS_TOKEN, INSTAGRAM_USER_ID,
-  FACEBOOK_PAGE_ACCESS_TOKEN, FACEBOOK_PAGE_ID,
-  LINKEDIN_ACCESS_TOKEN, LINKEDIN_AUTHOR_URN,
+  Required for the Connect buttons (OAuth):
+    OAUTH_REDIRECT_URI        (this app's own public URL, e.g. https://yourapp.streamlit.app)
+    APP_ENCRYPTION_KEY        (random string; generate with
+                               python -c "from cryptography.fernet import Fernet;
+                                          print(Fernet.generate_key().decode())")
+    META_APP_ID, META_APP_SECRET
+    LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET
+  Optional legacy fallback (single pre-issued account, no per-user login):
+    META_ACCESS_TOKEN, INSTAGRAM_USER_ID,
+    FACEBOOK_PAGE_ACCESS_TOKEN, FACEBOOK_PAGE_ID,
+    LINKEDIN_ACCESS_TOKEN, LINKEDIN_AUTHOR_URN
   optional: META_GRAPH_VERSION, LINKEDIN_VERSION, SCHEDULER_DB
 
 Media input: direct public HTTPS URLs (.jpg/.png/.gif for images, .mp4/.mov for video).
@@ -47,8 +87,11 @@ Platform support matrix
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
+import secrets
 import sqlite3
 import sys
 import threading
@@ -57,7 +100,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo
 
 import requests
@@ -236,9 +279,14 @@ def _ig_wait(container_id: str, token: str, timeout_s: int) -> None:
     raise RuntimeError(f"Instagram media not ready after {timeout_s}s (status={status}).")
 
 
-def publish_instagram(fmt: str, media: list[dict[str, str]], caption: str) -> dict[str, Any]:
-    token = _required_secret("META_ACCESS_TOKEN")
-    ig = _required_secret("INSTAGRAM_USER_ID")
+def publish_instagram(fmt: str, media: list[dict[str, str]], caption: str,
+                      owner: str | None = None) -> dict[str, Any]:
+    acct = get_account(owner, "Instagram")
+    if acct:
+        token, ig = acct["access_token"], acct["extra"]["ig_user_id"]
+    else:
+        token = _required_secret("META_ACCESS_TOKEN")
+        ig = _required_secret("INSTAGRAM_USER_ID")
     has_video = any(m["type"] == "video" for m in media)
     wait = 600 if has_video else 90
 
@@ -288,9 +336,14 @@ def _fb_video_story(page_id: str, token: str, video_url: str) -> dict[str, Any]:
                       {"upload_phase": "finish", "video_id": video_id})
 
 
-def publish_facebook_page(fmt: str, media: list[dict[str, str]], caption: str) -> dict[str, Any]:
-    token = _required_secret("FACEBOOK_PAGE_ACCESS_TOKEN")
-    page = _required_secret("FACEBOOK_PAGE_ID")
+def publish_facebook_page(fmt: str, media: list[dict[str, str]], caption: str,
+                          owner: str | None = None) -> dict[str, Any]:
+    acct = get_account(owner, "Facebook Page")
+    if acct:
+        token, page = acct["access_token"], acct["extra"]["page_id"]
+    else:
+        token = _required_secret("FACEBOOK_PAGE_ACCESS_TOKEN")
+        page = _required_secret("FACEBOOK_PAGE_ID")
 
     if fmt == "Post":
         m = media[0]
@@ -381,9 +434,14 @@ def _li_upload_video(token: str, author: str, url: str) -> str:
     return str(urn)
 
 
-def publish_linkedin(fmt: str, media: list[dict[str, str]], caption: str) -> dict[str, Any]:
-    token = _required_secret("LINKEDIN_ACCESS_TOKEN")
-    author = _required_secret("LINKEDIN_AUTHOR_URN")
+def publish_linkedin(fmt: str, media: list[dict[str, str]], caption: str,
+                     owner: str | None = None) -> dict[str, Any]:
+    acct = get_account(owner, "LinkedIn")
+    if acct:
+        token, author = acct["access_token"], acct["extra"]["author_urn"]
+    else:
+        token = _required_secret("LINKEDIN_ACCESS_TOKEN")
+        author = _required_secret("LINKEDIN_AUTHOR_URN")
 
     if fmt == "Post":
         m = media[0]
@@ -406,17 +464,18 @@ def publish_linkedin(fmt: str, media: list[dict[str, str]], caption: str) -> dic
     return {"id": r.headers.get("x-restli-id", ""), "status_code": r.status_code}
 
 
-def publish_now(platform: str, fmt: str, media: list[dict[str, str]], caption: str) -> dict[str, Any]:
+def publish_now(platform: str, fmt: str, media: list[dict[str, str]], caption: str,
+                owner: str | None = None) -> dict[str, Any]:
     validate_job(platform, fmt, media, caption)
     zkey = str(_load_secrets().get("ZERNIO_API_KEY", ""))
     if zkey:
         from zernio_backend import publish_zernio
         return publish_zernio(zkey, platform, fmt, media, caption, _load_secrets())
     if platform == "Instagram":
-        return publish_instagram(fmt, media, caption)
+        return publish_instagram(fmt, media, caption, owner)
     if platform == "Facebook Page":
-        return publish_facebook_page(fmt, media, caption)
-    return publish_linkedin(fmt, media, caption)
+        return publish_facebook_page(fmt, media, caption, owner)
+    return publish_linkedin(fmt, media, caption, owner)
 
 
 # --------------------------------------------------------------------------------------
@@ -441,6 +500,11 @@ def _db() -> sqlite3.Connection:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(jobs)")}
     if "owner" not in cols:  # migrate DBs created by v2.0
         conn.execute("ALTER TABLE jobs ADD COLUMN owner TEXT")
+    conn.execute("""CREATE TABLE IF NOT EXISTS accounts(
+        owner TEXT NOT NULL, platform TEXT NOT NULL,
+        access_token_enc TEXT NOT NULL, extra_json TEXT DEFAULT '{}',
+        connected_at TEXT, expires_at TEXT,
+        PRIMARY KEY(owner, platform))""")
     return conn
 
 
@@ -455,6 +519,158 @@ def _conn():
         raise
     finally:
         c.close()
+
+
+# --------------------------------------------------------------------------------------
+# Per-user connected accounts: tokens only, encrypted at rest. No passwords are ever
+# collected, transmitted, or stored by this module — see OAuth section below.
+# --------------------------------------------------------------------------------------
+def _owner_key(owner: str | None) -> str:
+    return str(owner) if owner is not None else "__default__"
+
+
+def _fernet():
+    try:
+        from cryptography.fernet import Fernet
+    except ImportError as exc:
+        raise RuntimeError("Encrypting tokens needs the 'cryptography' package: "
+                           "pip install cryptography") from exc
+    raw = str(_load_secrets().get("APP_ENCRYPTION_KEY", "")).encode()
+    if not raw:
+        raise RuntimeError(
+            "Missing secret APP_ENCRYPTION_KEY. Generate one with:\n"
+            "  python -c \"from cryptography.fernet import Fernet; "
+            "print(Fernet.generate_key().decode())\"\n"
+            "and add it to .streamlit/secrets.toml.")
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(raw).digest()))
+
+
+def save_account(owner: str | None, platform: str, access_token: str,
+                 extra: dict[str, Any] | None = None, expires_at: datetime | None = None) -> None:
+    """Stores (or replaces) one user's encrypted token for one platform."""
+    enc = _fernet().encrypt(access_token.encode()).decode()
+    with _DB_LOCK, _conn() as c:
+        c.execute(
+            "INSERT INTO accounts(owner,platform,access_token_enc,extra_json,connected_at,expires_at) "
+            "VALUES(?,?,?,?,?,?) ON CONFLICT(owner,platform) DO UPDATE SET "
+            "access_token_enc=excluded.access_token_enc, extra_json=excluded.extra_json, "
+            "connected_at=excluded.connected_at, expires_at=excluded.expires_at",
+            (_owner_key(owner), platform, enc, json.dumps(extra or {}),
+             iso(utcnow()), iso(expires_at) if expires_at else None))
+
+
+def get_account(owner: str | None, platform: str) -> dict[str, Any] | None:
+    with _DB_LOCK, _conn() as c:
+        row = c.execute("SELECT * FROM accounts WHERE owner=? AND platform=?",
+                        (_owner_key(owner), platform)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["access_token"] = _fernet().decrypt(d["access_token_enc"].encode()).decode()
+    d["extra"] = json.loads(d["extra_json"] or "{}")
+    return d
+
+
+def delete_account(owner: str | None, platform: str) -> None:
+    with _DB_LOCK, _conn() as c:
+        c.execute("DELETE FROM accounts WHERE owner=? AND platform=?", (_owner_key(owner), platform))
+
+
+# --------------------------------------------------------------------------------------
+# OAuth "Login with ..." — the only way this module links a social account.
+# Flow: Connect button -> user is sent to the platform's real login/consent page ->
+# platform redirects back to OAUTH_REDIRECT_URI with a one-time ?code=&state= ->
+# this app exchanges the code for an access token server-side and stores it (encrypted).
+# The `state` value is a random token checked against the one we issued, which stops a
+# forged redirect (CSRF) from linking an account the user never approved.
+# --------------------------------------------------------------------------------------
+META_OAUTH_SCOPES = ("pages_show_list,pages_read_engagement,pages_manage_posts,"
+                     "instagram_basic,instagram_content_publish,business_management")
+LINKEDIN_OAUTH_SCOPES = "openid profile w_member_social"
+
+
+def _redirect_uri() -> str:
+    return _required_secret("OAUTH_REDIRECT_URI").rstrip("/")
+
+
+def new_oauth_state() -> str:
+    return secrets.token_urlsafe(24)
+
+
+def meta_authorize_url(state: str) -> str:
+    cid = _required_secret("META_APP_ID")
+    return (f"https://www.facebook.com/{_meta_version()}/dialog/oauth"
+            f"?client_id={quote(cid)}&redirect_uri={quote(_redirect_uri(), safe='')}"
+            f"&state={quote(state)}&scope={quote(META_OAUTH_SCOPES)}&response_type=code")
+
+
+def linkedin_authorize_url(state: str) -> str:
+    cid = _required_secret("LINKEDIN_CLIENT_ID")
+    return ("https://www.linkedin.com/oauth/v2/authorization?response_type=code"
+            f"&client_id={quote(cid)}&redirect_uri={quote(_redirect_uri(), safe='')}"
+            f"&state={quote(state)}&scope={quote(LINKEDIN_OAUTH_SCOPES)}")
+
+
+def complete_meta_login(code: str) -> dict[str, Any]:
+    """Exchanges the auth code for a long-lived user token and lists the user's Pages.
+    Returns {"pages": [...]} — the caller (UI) lets the user pick one, then calls
+    connect_meta_page(). Raises if the account has no Pages the user administers."""
+    cid = _required_secret("META_APP_ID")
+    secret = _required_secret("META_APP_SECRET")
+    short = _meta_get("oauth/access_token", "", {
+        "client_id": cid, "client_secret": secret,
+        "redirect_uri": _redirect_uri(), "code": code})["access_token"]
+    long_lived = _meta_get("oauth/access_token", "", {
+        "grant_type": "fb_exchange_token", "client_id": cid,
+        "client_secret": secret, "fb_exchange_token": short})
+    user_token = long_lived["access_token"]
+    pages = _meta_get("me/accounts", user_token,
+                      {"fields": "id,name,access_token,instagram_business_account{id,username}"})
+    data = pages.get("data", [])
+    if not data:
+        raise RuntimeError("No Facebook Pages found. You must be an admin of at least one "
+                           "Facebook Page (free to create) to connect and post.")
+    return {"pages": data}
+
+
+def connect_meta_page(owner: str | None, page: dict[str, Any]) -> str:
+    """Stores the chosen Page's (already long-lived) access token, and its linked
+    Instagram Business account if any. No further login step is needed to switch Pages
+    later — call this again with a different entry from the same `pages` list."""
+    expires_at = utcnow() + timedelta(days=59)  # Meta page tokens from a long-lived user
+                                                 # token don't expire, but we re-check yearly
+    save_account(owner, "Facebook Page", page["access_token"],
+                {"page_id": page["id"], "page_name": page["name"]}, expires_at)
+    msg = f'Connected Facebook Page "{page["name"]}".'
+    ig = page.get("instagram_business_account")
+    if ig:
+        save_account(owner, "Instagram", page["access_token"],
+                    {"ig_user_id": ig["id"], "username": ig.get("username", "")}, expires_at)
+        msg += f' Linked Instagram @{ig.get("username", ig["id"])}.'
+    else:
+        msg += " (No Instagram Professional account linked to this Page.)"
+    return msg
+
+
+def complete_linkedin_login(owner: str | None, code: str) -> str:
+    cid = _required_secret("LINKEDIN_CLIENT_ID")
+    secret = _required_secret("LINKEDIN_CLIENT_SECRET")
+    r = requests.post("https://www.linkedin.com/oauth/v2/accessToken", timeout=30,
+                      data={"grant_type": "authorization_code", "code": code,
+                            "redirect_uri": _redirect_uri(), "client_id": cid,
+                            "client_secret": secret})
+    _http_error(r)
+    body = r.json()
+    token = body["access_token"]
+    expires_at = utcnow() + timedelta(seconds=int(body.get("expires_in", 60 * 24 * 3600)))
+    me = requests.get("https://api.linkedin.com/v2/userinfo",
+                      headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    _http_error(me)
+    info = me.json()
+    author = f"urn:li:person:{info['sub']}"
+    save_account(owner, "LinkedIn", token, {"author_urn": author, "name": info.get("name", "")},
+                expires_at)
+    return f'Connected LinkedIn as {info.get("name", author)}.'
 
 
 def enqueue(platform: str, fmt: str, caption: str, media: list[dict[str, str]],
@@ -550,7 +766,7 @@ def process_due_jobs() -> int:
     while (job := _claim_due_job()) is not None:
         try:
             result = publish_now(job["platform"], job["format"],
-                                 json.loads(job["media_json"]), job["caption"])
+                                 json.loads(job["media_json"]), job["caption"], job["owner"])
             _finish_job(job, result, None)
         except Exception as exc:
             _finish_job(job, None, str(exc)[:1500])
@@ -633,6 +849,71 @@ def _queue_view(kp: str, owner: str | None, tz_name: str) -> None:
             st.json(json.loads(job["result_json"]))
 
 
+def _platform_for_connect(label: str) -> str:
+    """Maps a UI platform label to the account-table platform key used for login
+    (Instagram and Facebook Page share one Meta login)."""
+    return "Facebook Page" if label == "Facebook Page" else label
+
+
+def _oauth_login_group(label: str) -> str:
+    return "meta" if label in ("Instagram", "Facebook Page") else "linkedin"
+
+
+def _accounts_view(kp: str, owner: str | None, allowed: list[str]) -> None:
+    ss = st.session_state
+    st.caption("Connect your own accounts below. Clicking Connect sends you to Facebook's or "
+               "LinkedIn's own login page — this app never sees or stores your password, only "
+               "the access token they hand back, which is encrypted before it's saved.")
+
+    groups_shown: set[str] = set()
+    for label in allowed:
+        group = _oauth_login_group(label)
+        acct_platform = _platform_for_connect(label)
+        acct = get_account(owner, acct_platform)
+        c1, c2, c3 = st.columns([3, 2, 2])
+        c1.markdown(f"**{label}**")
+        if acct:
+            who = acct["extra"].get("page_name") or acct["extra"].get("username") \
+                or acct["extra"].get("name") or "connected account"
+            c2.success(f"Connected: {who}")
+            c3.button("Disconnect", key=f"{kp}_disc_{label}",
+                      on_click=delete_account, args=(owner, acct_platform),
+                      use_container_width=True)
+        else:
+            c2.info("Not connected")
+            if group not in groups_shown:  # one Connect button per login group (Meta covers
+                groups_shown.add(group)     # both Instagram + Facebook Page in a single login)
+                if c3.button("Connect", key=f"{kp}_conn_{group}", use_container_width=True):
+                    state = new_oauth_state()
+                    ss[f"{kp}_oauth_state"] = state
+                    ss[f"{kp}_oauth_group"] = group
+                    try:
+                        url = meta_authorize_url(state) if group == "meta" else linkedin_authorize_url(state)
+                        st.link_button(f"Continue to {('Facebook' if group == 'meta' else 'LinkedIn')} login \u2192",
+                                      url, use_container_width=True, type="primary")
+                        st.caption("Click the button above, approve access, then you'll land back here.")
+                    except Exception as exc:
+                        st.error(f"Can't start login: {exc}")
+            else:
+                c3.caption("via Facebook login above")
+
+    pending_pages = ss.get(f"{kp}_pending_meta_pages")
+    if pending_pages:
+        st.markdown("---")
+        st.markdown("**Choose which Facebook Page to connect:**")
+        names = [f'{p["name"]} (id {p["id"]})' for p in pending_pages]
+        idx = st.selectbox("Page", range(len(names)), format_func=lambda i: names[i],
+                           key=f"{kp}_page_pick")
+        if st.button("Confirm Page", key=f"{kp}_page_confirm", type="primary"):
+            try:
+                msg = connect_meta_page(owner, pending_pages[idx])
+                del ss[f"{kp}_pending_meta_pages"]
+                st.success(msg)
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Couldn't finish connecting: {exc}")
+
+
 def render_direct_social_publisher(
     key_prefix: str = "dsp",
     owner: str | None = None,
@@ -660,6 +941,34 @@ def render_direct_social_publisher(
 
     start_scheduler()
 
+    # ---------------- OAuth callback (Facebook/LinkedIn redirect back here) ----------------
+    qp = st.query_params
+    if "code" in qp:
+        code = qp["code"]
+        state = qp.get("state", "")
+        expected_state = ss.get(f"{kp}_oauth_state")
+        group = ss.get(f"{kp}_oauth_group")
+        st.query_params.clear()
+        if not state or state != expected_state or not group:
+            st.error("Login link expired, was already used, or didn't match this session. "
+                     "Please click Connect again.")
+        else:
+            ss.pop(f"{kp}_oauth_state", None)
+            ss.pop(f"{kp}_oauth_group", None)
+            try:
+                if group == "meta":
+                    result = complete_meta_login(code)
+                    pages = result["pages"]
+                    if len(pages) == 1:
+                        st.success(connect_meta_page(owner, pages[0]))
+                    else:
+                        ss[f"{kp}_pending_meta_pages"] = pages
+                        st.info("Multiple Facebook Pages found — pick one below.")
+                else:
+                    st.success(complete_linkedin_login(owner, code))
+            except Exception as exc:
+                st.error(f"Login failed: {exc}")
+
     if show_header:
         st.subheader("Direct Social Publisher")
         st.caption("Schedule or instantly publish posts, carousels, videos and stories. "
@@ -670,11 +979,16 @@ def render_direct_social_publisher(
         tzs = [default_tz] + tzs
     tz_name = st.selectbox("Timezone", tzs, index=tzs.index(default_tz), key=f"{kp}_tz")
 
-    tab_new, tab_queue = st.tabs(["Compose & schedule", "Queue & timestamps"])
+    tab_accounts, tab_new, tab_queue = st.tabs(
+        ["Connect accounts", "Compose & schedule", "Queue & timestamps"])
+
+    # ---------------- Connect accounts ----------------
+    with tab_accounts:
+        _accounts_view(kp, owner, allowed)
 
     # ---------------- Compose ----------------
     with tab_new:
-        chosen = st.multiselect("Platforms", allowed, default=allowed[:1], key=f"{kp}_platforms")
+        st.multiselect("Platforms", allowed, default=allowed[:1], key=f"{kp}_platforms")
         fmt = st.radio("Format", FORMATS, horizontal=True, key=f"{kp}_format",
                        help="Post = single image/video. Carousel = multiple items. Story = 24h story.")
         st.text_area("Caption / post text", height=140, key=f"{kp}_caption",

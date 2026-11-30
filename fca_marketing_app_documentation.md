@@ -32,6 +32,7 @@ flowchart TD
         VAL["compliance_validator.py (Independent Validator)"]
         MON["fca_monitor.py (Regulatory Web Scraper & Hasher)"]
         PS["post_studio.py + post_studio_ai.py (Pillow Canvas & Design Studio)"]
+        PUB["direct_social_publisher.py (OAuth, encrypted accounts, publishing queue)"]
         DB["db.py (PostgreSQL Access Layer)"]
         CFG["config.py (Settings & Environment)"]
     end
@@ -44,6 +45,7 @@ flowchart TD
     subgraph External ["External Services & Storage"]
         FCA_WEB["FCA Handbook & Guidance PDFs"]
         PG_DB[("PostgreSQL Database")]
+        SOCIAL["Meta Graph API / LinkedIn API"]
     end
 
     T1 --> GEN
@@ -64,6 +66,8 @@ flowchart TD
     T3 --> DB
     T5 --> DB
     DB --> PG_DB
+    T7 --> PUB
+    PUB --> SOCIAL
 ```
 
 Gemini generation and independent compliance review use the Google GenAI SDK's
@@ -84,7 +88,7 @@ independent AI review cannot complete. Ollama can be selected explicitly with
 
 ## 3. Detailed User Manual & Module Operating Guide
 
-The application interface in [app.py](file:///c:/Users/user/OneDrive%20-%20Higher%20Education%20Commission/Desktop/fca_marketing_app/app.py) is divided into five tabs.
+The application interface in [app.py](file:///c:/Users/user/OneDrive%20-%20Higher%20Education%20Commission/Desktop/fca_marketing_app/app.py) is divided into seven workspaces.
 
 ---
 
@@ -154,6 +158,17 @@ Built on the Pillow rendering engine in [post_studio.py](file:///c:/Users/user/O
   - **Logo**: Upload a custom PNG/JPG logo or auto-generate a procedural monogram badge.
   - **Contact Details**: Custom phone number, email address, and website with phone icon rendering.
 - **Export**: Click **Download Graphic (PNG)** to download the flattened graphic.
+
+---
+
+### Publish (Direct Social Publisher)
+
+The **Publish** workspace uses [direct_social_publisher.py](./direct_social_publisher.py) to connect and publish to Instagram, Facebook Pages, and LinkedIn through their official APIs. Users connect accounts with the platform's OAuth flow; the app stores access tokens encrypted in the local SQLite publisher database, scoped to the logged-in advisor.
+
+- Configure `OAUTH_REDIRECT_URI`, `APP_ENCRYPTION_KEY`, `META_APP_ID`, `META_APP_SECRET`, `LINKEDIN_CLIENT_ID`, and `LINKEDIN_CLIENT_SECRET` in deployment secrets. Register the exact redirect URI in each developer app.
+- The compose view accepts direct public HTTPS media URLs and supports posts, scheduled posts, carousels, and Stories where supported by the selected platform.
+- A confirmation checkbox is required before jobs are queued. The queue records timestamps and statuses; a scheduler in the Streamlit server process publishes due jobs. Run the module's `--worker` process with the same persistent SQLite database if scheduled jobs must continue when the UI server is unavailable.
+- Never commit OAuth credentials, tokens, the encryption key, or the generated `social_queue.db` file. Review and approve financial promotions through the firm's compliance process before publishing.
 
 ---
 

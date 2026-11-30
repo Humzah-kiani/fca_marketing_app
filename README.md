@@ -1,66 +1,47 @@
-# Direct Social Publisher for Streamlit
+# FCA-Compliant Marketing Generator
 
-This starter module calls official platform APIs directly. It does not use Buffer, Publer, or Ayrshare.
+The app includes a direct social publisher in the **Publish** workspace. It uses official Meta and LinkedIn APIs and does not use Buffer, Publer, or Ayrshare.
 
 ## Included
-- Instagram: single image or 2–10 image carousel
-- Facebook Page: single image or multi-photo Page post
-- LinkedIn: single image or multi-image post
-- Streamlit UI with ordered public image URLs, previews, caption, and explicit publish confirmation
+- Instagram, Facebook Pages, and LinkedIn
+- Image/video posts, supported carousels, and Stories where the platform API supports them
+- Account connection through Meta and LinkedIn OAuth; access tokens are encrypted at rest
+- Immediate or scheduled publishing, with a timestamped queue and explicit publish confirmation
 
-## 1. Install
+## Setup
 
 ```bash
-pip install streamlit requests
+pip install -r requirements.txt
 ```
 
-## 2. Add secrets
-
-Create `.streamlit/secrets.toml` (never commit this file):
+Configure these values in `.streamlit/secrets.toml` or the deployment's secret manager. Never commit secrets:
 
 ```toml
-# Meta / Facebook / Instagram
-META_GRAPH_VERSION = "v26.0"
-META_ACCESS_TOKEN = "YOUR_META_ACCESS_TOKEN"
-INSTAGRAM_USER_ID = "YOUR_INSTAGRAM_PROFESSIONAL_ACCOUNT_ID"
-FACEBOOK_PAGE_ACCESS_TOKEN = "YOUR_FACEBOOK_PAGE_ACCESS_TOKEN"
-FACEBOOK_PAGE_ID = "YOUR_FACEBOOK_PAGE_ID"
-
-# LinkedIn
-LINKEDIN_VERSION = "202608"
-LINKEDIN_ACCESS_TOKEN = "YOUR_LINKEDIN_ACCESS_TOKEN"
-LINKEDIN_AUTHOR_URN = "urn:li:person:YOUR_PERSON_ID"
-# For a company page instead use: urn:li:organization:YOUR_ORGANIZATION_ID
+OAUTH_REDIRECT_URI = "https://your-deployed-app.example"
+APP_ENCRYPTION_KEY = "paste-generated-value-here"
+META_APP_ID = "your-meta-app-id"
+META_APP_SECRET = "your-meta-app-secret"
+LINKEDIN_CLIENT_ID = "your-linkedin-client-id"
+LINKEDIN_CLIENT_SECRET = "your-linkedin-client-secret"
 ```
 
-Versions are configurable. Confirm supported/current versions in the official docs before production use.
+Generate the encryption key with:
 
-## 3. Add to your existing Streamlit app
-
-Copy `direct_social_publisher.py` into the same project directory as your `app.py`, then:
-
-```python
-from direct_social_publisher import render_direct_social_publisher
-
-# Put this in a page, tab, or branch in your existing app:
-render_direct_social_publisher()
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-Example sidebar integration:
+The app is already wired to `direct_social_publisher.py`; authenticated users open **Publish** in the workspace navigation. Set the OAuth redirect URI to the app's public URL and add that exact URI to the Meta and LinkedIn developer app settings. Meta credentials connect Facebook Pages and their linked Instagram Professional accounts; LinkedIn credentials connect a member account.
 
-```python
-page = st.sidebar.radio("Workspace", ["Dashboard", "Direct Social Publisher"])
-if page == "Direct Social Publisher":
-    render_direct_social_publisher()
-```
+Legacy single-account access tokens are supported as an optional fallback. Platform API versions can be configured with `META_GRAPH_VERSION` and `LINKEDIN_VERSION`. `SCHEDULER_DB` can point to a persistent SQLite path; the default is `social_queue.db`.
 
-## 4. Image URL requirements
+## Media and publishing
 
-This UI accepts direct public HTTPS URLs. The URL must resolve to the actual image bytes (not a webpage or a private login page). Instagram and Facebook fetch the media from the URL. LinkedIn's backend downloads it and uploads the bytes to LinkedIn.
+Use direct public HTTPS media URLs (not a webpage or private login page). Instagram and Facebook fetch media from the URL; LinkedIn downloads and uploads media bytes. The queue runs in the Streamlit server process while it is running; reliable scheduled publishing requires an always-on server or the module's `--worker` process sharing the same database.
 
-If you want users to upload local files from Streamlit, add a storage provider such as Cloudinary or Supabase Storage and pass the resulting public URLs into the publishing functions. This starter does not implement storage.
+Publishing creates real posts that may not be undoable through the API. Review the content and media before confirming, and route financial promotions through the firm's compliance approval process before publication.
 
-## 5. Developer setup and permissions
+## Platform setup and permissions
 
 ### Meta (Instagram + Facebook Pages)
 - Create a Meta developer app and add the applicable products/use cases.
@@ -83,11 +64,9 @@ Official docs:
 - LinkedIn Posts API: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/posts-api
 - LinkedIn Images API: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api
 
-## 6. Important production notes
-- This is a ready-to-integrate starter, not a complete OAuth product. Tokens are configured in secrets and do not auto-refresh. Implement OAuth, refresh/renewal where available, per-user encrypted token storage, rate-limit handling, audit logs, and duplicate-post protection before opening this to other users.
-- Publishing is immediate. Scheduled publishing needs a durable job queue and a worker (e.g., APScheduler for a small single-instance prototype, or Celery/RQ + Redis for production). Do not rely on Streamlit session state for durable schedules.
+## Important production notes
+- This implementation stores user tokens encrypted in SQLite. Protect the encryption key and database, use persistent storage in deployments, and plan for OAuth token expiry/reconnection.
+- The in-app scheduler runs only while the Streamlit server process is running. For reliable 24/7 publishing, run the `--worker` process against the same persistent SQLite database.
 - Platform APIs can change. Carousel support, image count, file requirements, permissions, app review, and account eligibility are controlled by each platform.
-- This module supports image URLs only, not video or mixed-media carousels.
 - Meta's carousel media processing can take time. If it is still processing after the polling window, the module reports that rather than publishing an unready container.
-- Never commit access tokens to Git or expose them to browser-side code.
 - Before using on real accounts, test each platform with a test account/Page and verify the result on the platform itself.

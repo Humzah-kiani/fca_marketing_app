@@ -3,6 +3,7 @@ streamlit-image-coordinates>=0.4.1
 psycopg2-binary>=2.9
 google-genai>=2.25.0
 requests>=2.31
+cryptography>=42.0
 beautifulsoup4>=4.12
 python-dotenv>=1.0
 pypdf>=4.0
