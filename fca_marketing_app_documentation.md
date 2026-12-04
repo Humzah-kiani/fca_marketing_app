@@ -416,10 +416,11 @@ streamlit run app.py
 ```
 
 The app creates the authentication tables in the configured PostgreSQL database on
-startup. Users can create accounts from the sign-in screen; passwords are stored as
-salted scrypt hashes, and each account's generated posts and publishing queue are
-scoped to its adviser record. Configure the SMTP settings above to enable password
-resets. The first active account is made an administrator automatically; when upgrading
+startup. Accounts must be provisioned outside the sign-in screen; the app does not
+offer self-service registration. Passwords are stored as salted scrypt hashes, and
+each account's generated posts and publishing queue are scoped to its adviser record.
+Configure the SMTP settings above to enable password resets. The first active account
+is made an administrator automatically; when upgrading
 an existing database without an active administrator, the oldest active account is
 promoted. Administrators can manage account roles and active status from the sign-in
 sidebar. Account changes are checked against PostgreSQL on each app rerun, and admin
@@ -451,7 +452,7 @@ fca_marketing_app/
 ├── post_studio_ai.py        # Design studio UI wired to FCA-app generated content
 ├── db.py                    # PostgreSQL connection pool & query helpers
 ├── auth_db.py               # PostgreSQL-backed accounts and password security
-├── login_app.py             # Sign-in, signup, session, and password-reset UI
+├── login_app.py             # Sign-in, session, and password-reset UI
 ├── config.py                # Environment variable reader & settings fallback
 ├── monitor_cli.py           # CLI entrypoint for background scheduled checks
 ├── schema.sql               # PostgreSQL database schema DDL

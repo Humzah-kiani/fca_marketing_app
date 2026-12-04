@@ -1,7 +1,9 @@
 """
 login_app.py
 ------------
-A polished, secure login/signup/admin gate for the FCA Compliant Adviser AI app.
+A polished, secure login/admin gate for the FCA Compliant Adviser AI app.
+Account creation (signup) is handled outside this module — this file only
+authenticates existing users.
 
 HOW TO INTEGRATE WITH YOUR EXISTING APP
 ----------------------------------------
@@ -432,39 +434,6 @@ def twofa_form():
         st.rerun()
 
 
-def signup_form():
-    with st.form("signup_form"):
-        full_name = st.text_input("🧑 Full name", placeholder="Jane Adviser")
-        fca_number = st.text_input("🏛️ FCA reference number (optional)", placeholder="e.g. 123456",
-                                    help="Your individual or firm FCA reference number, if you have one.")
-        email = st.text_input("📧 Work email", placeholder="jane@yourfirm.co.uk")
-        username = st.text_input("👤 Choose a username", placeholder="jane.adviser")
-
-        show_pw = st.checkbox("👁 Show password", key="show_signup_pw")
-        pw_type = "default" if show_pw else "password"
-        password = st.text_input("🔑 Create a password", type=pw_type, key="signup_pw")
-        confirm = st.text_input("🔑 Confirm password", type=pw_type, key="signup_pw_confirm")
-        submitted = st.form_submit_button("Create account →")
-
-    strength_meter(st.session_state.get("signup_pw", ""))
-
-    if submitted:
-        if not all([full_name, email, username, password, confirm]):
-            st.warning("Please fill in all required fields.")
-            return
-        if password != confirm:
-            _safe_banner("Passwords do not match.")
-            return
-        with st.spinner("Creating your account..."):
-            ok, msg = auth_db.create_user(username.strip(), email.strip(), password,
-                                           full_name.strip(), fca_number.strip())
-        if ok:
-            st.success(f"✅ {html.escape(msg)}")
-            st.session_state.auth_view = "login"
-        else:
-            _safe_banner(msg)
-
-
 def forgot_password_form():
     st.write("Enter your username or email. If an account exists, you'll receive reset instructions.")
     with st.form("forgot_form"):
@@ -612,7 +581,7 @@ def admin_panel():
 
 def require_login():
     """
-    Call this at the top of your app. Renders the login/signup UI and
+    Call this at the top of your app. Renders the login UI and
     st.stop()s execution until a user is authenticated. Once authenticated,
     it simply returns so the rest of your app can run — unless an admin has
     opened the user-management panel, in which case that panel is shown
@@ -694,11 +663,7 @@ def require_login():
     elif view == "forgot":
         forgot_password_form()
     else:
-        tab_login, tab_signup = st.tabs(["Log in", "Create account"])
-        with tab_login:
-            login_form()
-        with tab_signup:
-            signup_form()
+        login_form()
 
     st.markdown(
         '<div class="security-note">🔒 Passwords are salted and hashed with scrypt, never stored in plain text.<br>'
