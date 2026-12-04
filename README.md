@@ -23,6 +23,9 @@ META_APP_ID = "your-meta-app-id"
 META_APP_SECRET = "your-meta-app-secret"
 LINKEDIN_CLIENT_ID = "your-linkedin-client-id"
 LINKEDIN_CLIENT_SECRET = "your-linkedin-client-secret"
+CLOUDINARY_CLOUD_NAME = "your-cloud-name"
+CLOUDINARY_API_KEY = "your-cloudinary-api-key"
+CLOUDINARY_API_SECRET = "your-cloudinary-api-secret"
 ```
 
 Generate the encryption key with:
@@ -37,7 +40,11 @@ Legacy single-account access tokens are supported as an optional fallback. Platf
 
 ## Media and publishing
 
-Use direct public HTTPS media URLs (not a webpage or private login page). Instagram and Facebook fetch media from the URL; LinkedIn downloads and uploads media bytes. The queue runs in the Streamlit server process while it is running; reliable scheduled publishing requires an always-on server or the module's `--worker` process sharing the same database.
+In **Publish → Media library**, upload JPG, PNG, GIF, MP4, MOV, or M4V files (up to 100 MB each). Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in deployment secrets to enable uploads. The app saves media to Cloudinary and records each user's library in the publisher SQLite database; select saved files from **Compose & schedule**. Existing direct public HTTPS URLs are still supported.
+
+Cloudinary media URLs are public so Instagram, Facebook, and LinkedIn can retrieve them. Do not upload confidential or client-sensitive files. For hosted deployments, configure `SCHEDULER_DB` to point to persistent storage so the saved-media library and scheduled queue survive app restarts. Cloudinary limits the standard upload endpoint to files up to 100 MB; larger files need a separate chunked-upload configuration.
+
+The queue runs in the Streamlit server process while it is running; reliable scheduled publishing requires an always-on server or the module's `--worker` process sharing the same database.
 
 Publishing creates real posts that may not be undoable through the API. Review the content and media before confirming, and route financial promotions through the firm's compliance approval process before publication.
 

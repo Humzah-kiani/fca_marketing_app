@@ -71,13 +71,16 @@ Secrets (.streamlit/secrets.toml)
                                           print(Fernet.generate_key().decode())")
     META_APP_ID, META_APP_SECRET
     LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET
+  Required for the Media library:
+    CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
   Optional legacy fallback (single pre-issued account, no per-user login):
     META_ACCESS_TOKEN, INSTAGRAM_USER_ID,
     FACEBOOK_PAGE_ACCESS_TOKEN, FACEBOOK_PAGE_ID,
     LINKEDIN_ACCESS_TOKEN, LINKEDIN_AUTHOR_URN
   optional: META_GRAPH_VERSION, LINKEDIN_VERSION, SCHEDULER_DB
 
-Media input: direct public HTTPS URLs (.jpg/.png/.gif for images, .mp4/.mov for video).
+Media input: saved Cloudinary uploads or direct public HTTPS URLs (.jpg/.png/.gif
+for images, .mp4/.mov/.m4v for video). Uploads are public and limited to 100 MB each.
 
 Platform support matrix
   Instagram : post (image/video->Reel), carousel (2-10 images/videos), story (image/video)
@@ -120,6 +123,7 @@ MAX_ATTEMPTS = 3
 RETRY_DELAY_MIN = 5
 POLL_SECONDS = 10
 MAX_VIDEO_BYTES = 500 * 1024 * 1024  # LinkedIn path downloads video into memory
+MAX_CLOUDINARY_UPLOAD_BYTES = 100_000_000
 
 # --------------------------------------------------------------------------------------
 # Time helpers (everything stored in UTC, ISO-8601)
@@ -505,6 +509,10 @@ def _db() -> sqlite3.Connection:
         access_token_enc TEXT NOT NULL, extra_json TEXT DEFAULT '{}',
         connected_at TEXT, expires_at TEXT,
         PRIMARY KEY(owner, platform))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS media_assets(
+        asset_id TEXT PRIMARY KEY, owner TEXT NOT NULL, filename TEXT NOT NULL,
+        media_type TEXT NOT NULL, url TEXT NOT NULL, bytes INTEGER NOT NULL,
+        created_at TEXT NOT NULL)""")
     return conn
 
 
@@ -574,6 +582,114 @@ def get_account(owner: str | None, platform: str) -> dict[str, Any] | None:
 def delete_account(owner: str | None, platform: str) -> None:
     with _DB_LOCK, _conn() as c:
         c.execute("DELETE FROM accounts WHERE owner=? AND platform=?", (_owner_key(owner), platform))
+
+
+def cloudinary_configured() -> bool:
+    secrets = _load_secrets()
+    return all(secrets.get(key) for key in (
+        "CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET"))
+
+
+def _cloudinary_signature(params: dict[str, str], api_secret: str) -> str:
+    signed = "&".join(f"{key}={value}" for key, value in sorted(params.items()))
+    return hashlib.sha1(f"{signed}{api_secret}".encode("utf-8")).hexdigest()
+
+
+def upload_media_asset(
+    owner: str | None,
+    filename: str,
+    content: bytes,
+    content_type: str = "",
+) -> dict[str, Any]:
+    """Upload a supported image or video to Cloudinary and save it in this user's library."""
+    safe_filename = filename.replace("\\", "/").rsplit("/", 1)[-1]
+    extension = Path(safe_filename).suffix.lower()
+    image_types = {
+        ".jpg": ("image", {"image/jpeg"}),
+        ".jpeg": ("image", {"image/jpeg"}),
+        ".png": ("image", {"image/png"}),
+        ".gif": ("image", {"image/gif"}),
+    }
+    video_types = {
+        ".mp4": ("video", {"video/mp4"}),
+        ".mov": ("video", {"video/quicktime"}),
+        ".m4v": ("video", {"video/x-m4v", "video/mp4"}),
+    }
+    supported = {**image_types, **video_types}
+    if extension not in supported:
+        raise ValueError("Choose a JPG, PNG, GIF, MP4, MOV, or M4V file.")
+    if not content:
+        raise ValueError("The selected media file is empty.")
+    if len(content) > MAX_CLOUDINARY_UPLOAD_BYTES:
+        raise ValueError("Each upload must be 100 MB or smaller.")
+
+    media_type, expected_types = supported[extension]
+    if content_type and content_type not in expected_types | {"application/octet-stream"}:
+        raise ValueError(f"{safe_filename} does not match its file type.")
+
+    secrets = _load_secrets()
+    cloud_name = str(secrets.get("CLOUDINARY_CLOUD_NAME", "")).strip()
+    api_key = str(secrets.get("CLOUDINARY_API_KEY", "")).strip()
+    api_secret = str(secrets.get("CLOUDINARY_API_SECRET", "")).strip()
+    if not cloud_name or not api_key or not api_secret:
+        raise RuntimeError(
+            "Media uploads need CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, "
+            "and CLOUDINARY_API_SECRET in the app's deployment secrets."
+        )
+
+    owner_folder = hashlib.sha256(_owner_key(owner).encode("utf-8")).hexdigest()[:20]
+    params = {
+        "asset_folder": f"fca-marketing-app/{owner_folder}",
+        "timestamp": str(int(time.time())),
+    }
+    signature = _cloudinary_signature(params, api_secret)
+    response = requests.post(
+        f"https://api.cloudinary.com/v1_1/{cloud_name}/{media_type}/upload",
+        data={**params, "api_key": api_key, "signature": signature},
+        files={"file": (safe_filename, content, content_type or "application/octet-stream")},
+        timeout=300,
+    )
+    _http_error(response)
+    try:
+        uploaded = response.json()
+    except ValueError as exc:
+        raise RuntimeError("Cloudinary returned an unreadable upload response.") from exc
+    if uploaded.get("error"):
+        raise RuntimeError(uploaded["error"].get("message", "Cloudinary upload failed."))
+    asset_id = uploaded.get("asset_id")
+    secure_url = uploaded.get("secure_url")
+    if not asset_id or not secure_url:
+        raise RuntimeError("Cloudinary's upload response did not include an asset ID and URL.")
+
+    asset = {
+        "asset_id": str(asset_id),
+        "owner": _owner_key(owner),
+        "filename": safe_filename,
+        "media_type": media_type,
+        "url": str(secure_url),
+        "bytes": int(uploaded.get("bytes", len(content))),
+        "created_at": iso(utcnow()),
+    }
+    with _DB_LOCK, _conn() as conn:
+        conn.execute(
+            """INSERT OR REPLACE INTO media_assets
+               (asset_id, owner, filename, media_type, url, bytes, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            tuple(asset[key] for key in (
+                "asset_id", "owner", "filename", "media_type", "url", "bytes", "created_at")),
+        )
+    return asset
+
+
+def list_media_assets(owner: str | None = None) -> list[dict[str, Any]]:
+    """Return saved media belonging to the requested app user."""
+    with _DB_LOCK, _conn() as conn:
+        rows = conn.execute(
+            """SELECT asset_id, owner, filename, media_type, url, bytes, created_at
+               FROM media_assets WHERE owner=? ORDER BY created_at DESC, filename""",
+            (_owner_key(owner),),
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 # --------------------------------------------------------------------------------------
@@ -979,12 +1095,63 @@ def render_direct_social_publisher(
         tzs = [default_tz] + tzs
     tz_name = st.selectbox("Timezone", tzs, index=tzs.index(default_tz), key=f"{kp}_tz")
 
-    tab_accounts, tab_new, tab_queue = st.tabs(
-        ["Connect accounts", "Compose & schedule", "Queue & timestamps"])
+    assets = list_media_assets(owner)
+    assets_by_id = {asset["asset_id"]: asset for asset in assets}
+    tab_accounts, tab_media, tab_new, tab_queue = st.tabs(
+        ["Connect accounts", "Media library", "Compose & schedule", "Queue & timestamps"])
 
     # ---------------- Connect accounts ----------------
     with tab_accounts:
         _accounts_view(kp, owner, allowed)
+
+    # ---------------- Media library ----------------
+    with tab_media:
+        st.caption(
+            "Uploads are stored in Cloudinary and are publicly reachable by the connected "
+            "social platforms. Do not upload confidential or client-sensitive media."
+        )
+        if not cloudinary_configured():
+            st.info(
+                "To enable uploads, add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and "
+                "CLOUDINARY_API_SECRET to the app's deployment secrets."
+            )
+        else:
+            with st.form(f"{kp}_media_upload_form", clear_on_submit=True):
+                uploads = st.file_uploader(
+                    "Choose image or video files (up to 100 MB each)",
+                    type=["jpg", "jpeg", "png", "gif", "mp4", "mov", "m4v"],
+                    accept_multiple_files=True,
+                    key=f"{kp}_media_uploads",
+                )
+                save_uploads = st.form_submit_button("Save to media library")
+            if save_uploads:
+                if not uploads:
+                    st.warning("Choose at least one media file.")
+                for uploaded_file in uploads or []:
+                    try:
+                        asset = upload_media_asset(
+                            owner,
+                            uploaded_file.name,
+                            uploaded_file.getvalue(),
+                            uploaded_file.type or "",
+                        )
+                        st.success(f"Saved {asset['filename']} to your media library.")
+                    except (requests.RequestException, RuntimeError, ValueError) as exc:
+                        st.error(f"{uploaded_file.name}: {exc}")
+                assets = list_media_assets(owner)
+                assets_by_id = {asset["asset_id"]: asset for asset in assets}
+
+        if assets:
+            st.markdown("**Saved media**")
+            for asset in assets:
+                name_col, details_col, link_col = st.columns([4, 2, 1])
+                name_col.write(asset["filename"])
+                details_col.caption(
+                    f"{asset['media_type']} · {asset['bytes'] / 1_000_000:.1f} MB"
+                )
+                link_col.link_button("Open", asset["url"], key=f"{kp}_asset_{asset['asset_id']}")
+        else:
+            st.caption("Your saved uploads will appear here.")
 
     # ---------------- Compose ----------------
     with tab_new:
@@ -997,14 +1164,39 @@ def render_direct_social_publisher(
         count = int(st.number_input("Number of items", 2, 20, 3, 1, key=f"{kp}_count")) \
             if fmt == "Carousel" else 1
 
-        st.markdown("**Media** — direct public HTTPS URLs (.jpg/.png/.gif, .mp4/.mov), in order.")
+        st.markdown("**Media** — select a saved upload or enter a direct public HTTPS URL.")
         for i in range(count):
-            c1, c2 = st.columns([4, 1])
-            url = c1.text_input(f"Item {i + 1} URL", key=f"{kp}_url_{i}",
-                                placeholder="https://your-domain.com/media/file.mp4").strip()
+            source_options = ["__public_url__"] + list(assets_by_id)
+            source = st.selectbox(
+                f"Item {i + 1} source",
+                source_options,
+                format_func=lambda value: (
+                    "Public URL" if value == "__public_url__"
+                    else assets_by_id[value]["filename"]
+                ),
+                key=f"{kp}_source_{i}",
+            )
+            if source == "__public_url__":
+                c1, c2 = st.columns([4, 1])
+                url = c1.text_input(
+                    f"Item {i + 1} URL",
+                    key=f"{kp}_url_{i}",
+                    placeholder="https://your-domain.com/media/file.mp4",
+                ).strip()
+            else:
+                asset = assets_by_id[source]
+                url = asset["url"]
+                c1, c2 = st.columns([4, 1])
+                c1.caption(f"Using saved {asset['media_type']}: {asset['filename']}")
+                kind = asset["media_type"]
             if url:
-                kind = c2.selectbox("Type", ["image", "video"],
-                                    index=1 if is_video_url(url) else 0, key=f"{kp}_kind_{i}")
+                if source == "__public_url__":
+                    kind = c2.selectbox(
+                        "Type",
+                        ["image", "video"],
+                        index=1 if is_video_url(url) else 0,
+                        key=f"{kp}_kind_{i}",
+                    )
                 with st.expander(f"Preview item {i + 1}"):
                     try:
                         (st.video if kind == "video" else st.image)(url)
@@ -1033,9 +1225,18 @@ def render_direct_social_publisher(
                 n = int(ss.get(f"{kp}_count", 3)) if ss[f"{kp}_format"] == "Carousel" else 1
                 items: list[dict[str, str]] = []
                 for i in range(n):
-                    u = (ss.get(f"{kp}_url_{i}") or "").strip()
+                    source = ss.get(f"{kp}_source_{i}", "__public_url__")
+                    if source == "__public_url__":
+                        u = (ss.get(f"{kp}_url_{i}") or "").strip()
+                        kind = ss.get(f"{kp}_kind_{i}")
+                    else:
+                        asset = assets_by_id.get(source)
+                        if not asset:
+                            raise ValueError("A selected saved media item is no longer available.")
+                        u = asset["url"]
+                        kind = asset["media_type"]
                     if u:
-                        items.append(media_item(u, ss.get(f"{kp}_kind_{i}")))
+                        items.append(media_item(u, kind))
                 if not picked:
                     raise ValueError("Pick at least one platform.")
                 if len(items) != n:

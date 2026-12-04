@@ -166,7 +166,10 @@ Built on the Pillow rendering engine in [post_studio.py](file:///c:/Users/user/O
 The **Publish** workspace uses [direct_social_publisher.py](./direct_social_publisher.py) to connect and publish to Instagram, Facebook Pages, and LinkedIn through their official APIs. Users connect accounts with the platform's OAuth flow; the app stores access tokens encrypted in the local SQLite publisher database, scoped to the logged-in advisor.
 
 - Configure `OAUTH_REDIRECT_URI`, `APP_ENCRYPTION_KEY`, `META_APP_ID`, `META_APP_SECRET`, `LINKEDIN_CLIENT_ID`, and `LINKEDIN_CLIENT_SECRET` in deployment secrets. Register the exact redirect URI in each developer app.
-- The compose view accepts direct public HTTPS media URLs and supports posts, scheduled posts, carousels, and Stories where supported by the selected platform.
+- Configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in deployment secrets to enable the Media library. Uploads are saved to Cloudinary and can be selected in Compose; direct public HTTPS media URLs remain supported.
+- Uploaded media is publicly accessible so the social platforms can retrieve it. Do not upload confidential or client-sensitive files. Each standard upload is limited to 100 MB.
+- For hosted deployments, point `SCHEDULER_DB` to persistent storage so the saved-media library and scheduled queue survive app restarts.
+- The compose view supports posts, scheduled posts, carousels, and Stories where supported by the selected platform.
 - A confirmation checkbox is required before jobs are queued. The queue records timestamps and statuses; a scheduler in the Streamlit server process publishes due jobs. Run the module's `--worker` process with the same persistent SQLite database if scheduled jobs must continue when the UI server is unavailable.
 - Never commit OAuth credentials, tokens, the encryption key, or the generated `social_queue.db` file. Review and approve financial promotions through the firm's compliance process before publishing.
 
