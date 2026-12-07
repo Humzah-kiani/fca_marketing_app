@@ -890,6 +890,12 @@ def open_instructions(platform: str, fmt: str) -> str:
     return _OPEN_INSTRUCTIONS.get(platform, {}).get(fmt, "Attach your media and post.")
 
 
+def _external_markdown_link(label: str, url: str) -> str:
+    """Render a URL as a Markdown link without loading Streamlit's LinkButton bundle."""
+    safe_url = quote(url, safe=":/?&=._-~%+")
+    return f"[{label}](<{safe_url}>)"
+
+
 def enqueue(platform: str, fmt: str, caption: str, media: list[dict[str, str]],
             scheduled_at: datetime, owner: str | None = None) -> int:
     """Public API: queue a job from your own code. Returns the job id."""
@@ -1106,9 +1112,9 @@ def _accounts_view(kp: str, owner: str | None, allowed: list[str]) -> None:
                     ss[f"{kp}_oauth_group"] = group
                     try:
                         url = meta_authorize_url(state) if group == "meta" else linkedin_authorize_url(state)
-                        st.link_button(f"Continue to {('Facebook' if group == 'meta' else 'LinkedIn')} login \u2192",
-                                      url, use_container_width=True, type="primary")
-                        st.caption("Click the button above, approve access, then you'll land back here.")
+                        label = f"Continue to {('Facebook' if group == 'meta' else 'LinkedIn')} login \u2192"
+                        st.markdown(_external_markdown_link(label, url))
+                        st.caption("Follow the link above, approve access, then you'll land back here.")
                     except Exception as exc:
                         st.error(f"Can't start login: {exc}")
             else:
@@ -1250,7 +1256,7 @@ def render_direct_social_publisher(
                 details_col.caption(
                     f"{asset['media_type']} · {asset['bytes'] / 1_000_000:.1f} MB"
                 )
-                link_col.link_button("Open", asset["url"], key=f"{kp}_asset_{asset['asset_id']}")
+                link_col.markdown(_external_markdown_link("Open", asset["url"]))
         else:
             st.caption("Your saved uploads will appear here.")
 
@@ -1328,8 +1334,9 @@ def render_direct_social_publisher(
                            "attach it yourself once it opens.")
                 for p in picked_now:
                     oc1, oc2 = st.columns([1, 3])
-                    oc1.link_button(f"Open {p}", platform_open_url(p, ss[f"{kp}_format"], owner),
-                                    key=f"{kp}_open_{p}", use_container_width=True)
+                    oc1.markdown(_external_markdown_link(
+                        f"Open {p}", platform_open_url(p, ss[f"{kp}_format"], owner)
+                    ))
                     oc2.caption(open_instructions(p, ss[f"{kp}_format"]))
 
         def _submit() -> None:

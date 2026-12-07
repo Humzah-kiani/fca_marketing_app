@@ -64,3 +64,14 @@ def test_facebook_reel_uses_reels_upload_endpoint(monkeypatch):
             },
         ),
     ]
+
+
+def test_external_markdown_link_encodes_markdown_delimiters():
+    actual = publisher._external_markdown_link(
+        "Open", "https://example.com/video clip (final).mp4?token=abc&download=1"
+    )
+
+    assert actual == (
+        "[Open](<https://example.com/video%20clip%20%28final%29.mp4"
+        "?token=abc&download=1>)"
+    )
