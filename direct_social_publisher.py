@@ -83,9 +83,26 @@ Media input: saved Cloudinary uploads or direct public HTTPS URLs (.jpg/.png/.gi
 for images, .mp4/.mov/.m4v for video). Uploads are public and limited to 100 MB each.
 
 Platform support matrix
-  Instagram : post (image/video->Reel), carousel (2-10 images/videos), story (image/video)
-  Facebook  : post (image/video), carousel (2-10 images, no videos), story (image/video)
-  LinkedIn  : post (image/video), carousel (2-20 images)   -- LinkedIn has no stories API
+  Instagram : post (image/video), reel (video, via the Reels container), carousel
+              (2-10 images/videos), story (image/video)
+  Facebook  : post (image/video), reel (video, via the Page /video_reels endpoint,
+              separate from a regular video Post), carousel (2-10 images, no videos),
+              story (image/video)
+  LinkedIn  : post (image/video), reel (LinkedIn has no distinct Reels object, so this
+              publishes the same way a video Post does), carousel (2-20 images)
+              -- LinkedIn has no Stories API
+
+"Open on <platform>" button
+  Besides auto-publishing through the APIs above, each queued/composed item also gets
+  an "Open <platform>" link to the platform's own site. The user may need to sign in
+  there separately; connecting through OAuth does not sign in the user's browser.
+  Links point to the appropriate starting surface (e.g. the account's own profile for
+  Instagram, the Page itself for Facebook, LinkedIn's share box). Meta and LinkedIn do
+  not publish an official way for an outside app to pre-fill a Reel/Post/Carousel
+  composer with specific media, so this link opens the correct starting point and the
+  UI tells the user which in-app button to press next (e.g. "+Create > Reel"); it does
+  not and cannot auto-attach the media for them. Callers can customize
+  OPEN_URL_OVERRIDES if Meta/LinkedIn publish a more specific URL later.
 """
 
 from __future__ import annotations
@@ -116,7 +133,7 @@ except Exception:  # allows --worker mode without streamlit installed
 # --------------------------------------------------------------------------------------
 # Constants
 # --------------------------------------------------------------------------------------
-FORMATS = ["Post", "Carousel", "Story"]
+FORMATS = ["Post", "Reel", "Carousel", "Story"]
 PLATFORMS = ["Instagram", "Facebook Page", "LinkedIn"]
 VIDEO_EXT = (".mp4", ".mov", ".m4v")
 MAX_ATTEMPTS = 3
@@ -252,8 +269,10 @@ def validate_job(platform: str, fmt: str, media: list[dict[str, str]], caption: 
     if not all(m["url"].startswith("https://") for m in media):
         raise ValueError("Every media URL must start with https://")
 
-    if fmt in ("Post", "Story") and n != 1:
+    if fmt in ("Post", "Reel", "Story") and n != 1:
         raise ValueError(f"{fmt} needs exactly 1 media item.")
+    if fmt == "Reel" and videos != 1:
+        raise ValueError("Reel needs exactly 1 video (not an image).")
     if fmt == "Carousel":
         if not 2 <= n <= (20 if platform == "LinkedIn" else 10):
             raise ValueError(f"{platform} carousel needs 2-{20 if platform == 'LinkedIn' else 10} items.")
@@ -294,9 +313,12 @@ def publish_instagram(fmt: str, media: list[dict[str, str]], caption: str,
     has_video = any(m["type"] == "video" for m in media)
     wait = 600 if has_video else 90
 
-    if fmt == "Post":
+    if fmt in ("Post", "Reel"):
         m = media[0]
-        if m["type"] == "video":
+        if fmt == "Reel" or m["type"] == "video":
+            # A video Post is published as a Reel too (that's how Instagram's own API
+            # works), but an explicit "Reel" selection always goes this path, even if
+            # validate_job somehow let a non-video through — guarded above already.
             data = {"media_type": "REELS", "video_url": m["url"], "caption": caption,
                     "share_to_feed": "true"}
         else:
@@ -340,6 +362,20 @@ def _fb_video_story(page_id: str, token: str, video_url: str) -> dict[str, Any]:
                       {"upload_phase": "finish", "video_id": video_id})
 
 
+def _fb_publish_reel(page_id: str, token: str, video_url: str, caption: str) -> dict[str, Any]:
+    """Facebook Page Reels use their own endpoint (/video_reels), separate from a
+    regular video Post (/videos) — see Meta's Reels Publishing API docs."""
+    start = _meta_post(f"{page_id}/video_reels", token, {"upload_phase": "start"})
+    video_id, upload_url = str(start["video_id"]), start["upload_url"]
+    up = requests.post(upload_url, headers={"Authorization": f"OAuth {token}",
+                                            "file_url": video_url}, timeout=300)
+    _http_error(up)
+    return _meta_post(f"{page_id}/video_reels", token, {
+        "upload_phase": "finish", "video_id": video_id,
+        "video_state": "PUBLISHED", "description": caption,
+    })
+
+
 def publish_facebook_page(fmt: str, media: list[dict[str, str]], caption: str,
                           owner: str | None = None) -> dict[str, Any]:
     acct = get_account(owner, "Facebook Page")
@@ -348,6 +384,10 @@ def publish_facebook_page(fmt: str, media: list[dict[str, str]], caption: str,
     else:
         token = _required_secret("FACEBOOK_PAGE_ACCESS_TOKEN")
         page = _required_secret("FACEBOOK_PAGE_ID")
+
+    if fmt == "Reel":
+        m = media[0]  # validate_job already guarantees this is a single video
+        return _fb_publish_reel(page, token, m["url"], caption)
 
     if fmt == "Post":
         m = media[0]
@@ -447,7 +487,9 @@ def publish_linkedin(fmt: str, media: list[dict[str, str]], caption: str,
         token = _required_secret("LINKEDIN_ACCESS_TOKEN")
         author = _required_secret("LINKEDIN_AUTHOR_URN")
 
-    if fmt == "Post":
+    if fmt in ("Post", "Reel"):
+        # LinkedIn's API has no separate "Reel" object — a native video post is the
+        # closest equivalent, so "Reel" publishes the same way a video Post does.
         m = media[0]
         urn = (_li_upload_video if m["type"] == "video" else _li_upload_image)(token, author, m["url"])
         content: dict[str, Any] = {"media": {"id": urn, "title": caption[:60] or "Post"}}
@@ -471,10 +513,6 @@ def publish_linkedin(fmt: str, media: list[dict[str, str]], caption: str,
 def publish_now(platform: str, fmt: str, media: list[dict[str, str]], caption: str,
                 owner: str | None = None) -> dict[str, Any]:
     validate_job(platform, fmt, media, caption)
-    zkey = str(_load_secrets().get("ZERNIO_API_KEY", ""))
-    if zkey:
-        from zernio_backend import publish_zernio
-        return publish_zernio(zkey, platform, fmt, media, caption, _load_secrets())
     if platform == "Instagram":
         return publish_instagram(fmt, media, caption, owner)
     if platform == "Facebook Page":
@@ -787,6 +825,69 @@ def complete_linkedin_login(owner: str | None, code: str) -> str:
     save_account(owner, "LinkedIn", token, {"author_urn": author, "name": info.get("name", "")},
                 expires_at)
     return f'Connected LinkedIn as {info.get("name", author)}.'
+
+
+# --------------------------------------------------------------------------------------
+# "Open on <platform>" — best-effort deep link to the platform's own site for a given
+# format, used once the user is already connected (so the browser is already logged in
+# as them there, via that platform's normal session cookie — not via anything this app
+# controls). There is no official, stable way for a third-party app to open Instagram's
+# or Facebook's native Reel/Post/Carousel composer pre-filled with specific media, so
+# this links to the correct starting surface and tells the user which button to press
+# next. Callers can customize OPEN_URL_OVERRIDES if a platform later publishes a more
+# specific URL.
+# --------------------------------------------------------------------------------------
+OPEN_URL_OVERRIDES: dict[tuple[str, str] | str, str] = {}
+
+_OPEN_INSTRUCTIONS: dict[str, dict[str, str]] = {
+    "Instagram": {
+        "Post": "Click **+ Create > Post**, then attach your media.",
+        "Reel": "Click **+ Create > Reel**, then attach your video.",
+        "Carousel": "Click **+ Create > Post**, then select multiple items to attach.",
+        "Story": "Click **+ Create > Story**, then attach your media.",
+    },
+    "Facebook Page": {
+        "Post": "Use the composer box at the top of the Page to write a post.",
+        "Reel": "Click **Reels** in the Page's left menu, then **Create reel**.",
+        "Carousel": "Start a post, then add multiple photos to it.",
+        "Story": "Click **Add to Story** on the Page.",
+    },
+    "LinkedIn": {
+        "Post": "The share box opens ready for text/media — attach your media and post.",
+        "Reel": "The share box opens ready for a video — attach your video and post.",
+        "Carousel": "The share box opens ready for images — attach multiple images (a "
+                    "LinkedIn \"document\" carousel) and post.",
+        "Story": "LinkedIn has no Stories composer.",
+    },
+}
+
+
+def platform_open_url(platform: str, fmt: str, owner: str | None = None) -> str:
+    """Best-effort URL to open so the user can finish posting on the platform itself.
+    See the module docstring and _OPEN_INSTRUCTIONS for the caveats and the exact
+    in-app step the UI tells the user to take next."""
+    override = OPEN_URL_OVERRIDES.get((platform, fmt)) or OPEN_URL_OVERRIDES.get(platform)
+    if override:
+        return override
+
+    acct = get_account(owner, _platform_for_connect(platform))
+    extra = (acct or {}).get("extra", {})
+
+    if platform == "Instagram":
+        username = extra.get("username")
+        return f"https://www.instagram.com/{username}/" if username else "https://www.instagram.com/"
+    if platform == "Facebook Page":
+        page_id = extra.get("page_id")
+        return f"https://www.facebook.com/{page_id}" if page_id else "https://www.facebook.com/"
+
+    # LinkedIn: this share-box deep link is widely used (not an officially documented
+    # endpoint, but stable in practice) and opens the composer pre-set to the right tab.
+    media_category = {"Reel": "VIDEO", "Carousel": "IMAGE"}.get(fmt, "NONE")
+    return f"https://www.linkedin.com/feed/?shareActive=true&shareMediaCategory={media_category}"
+
+
+def open_instructions(platform: str, fmt: str) -> str:
+    return _OPEN_INSTRUCTIONS.get(platform, {}).get(fmt, "Attach your media and post.")
 
 
 def enqueue(platform: str, fmt: str, caption: str, media: list[dict[str, str]],
@@ -1157,7 +1258,9 @@ def render_direct_social_publisher(
     with tab_new:
         st.multiselect("Platforms", allowed, default=allowed[:1], key=f"{kp}_platforms")
         fmt = st.radio("Format", FORMATS, horizontal=True, key=f"{kp}_format",
-                       help="Post = single image/video. Carousel = multiple items. Story = 24h story.")
+                       help="Post = single image/video. Reel = single video, published to "
+                            "the platform's short-video surface. Carousel = multiple items. "
+                            "Story = 24h story.")
         st.text_area("Caption / post text", height=140, key=f"{kp}_caption",
                      help="Ignored by Instagram/Facebook stories.")
 
@@ -1216,6 +1319,18 @@ def render_direct_social_publisher(
         st.warning("Publishing is live and often can't be undone through the API. "
                    "Test with a private/test account first.")
         st.checkbox("I confirm the media and caption are ready.", key=f"{kp}_confirm")
+
+        picked_now = ss.get(f"{kp}_platforms", [])
+        if picked_now:
+            with st.expander("Prefer to finish it yourself on the platform instead?"):
+                st.caption("Opens the platform's own site. You may need to sign in "
+                           "there; this app can't auto-attach the media, so you'll "
+                           "attach it yourself once it opens.")
+                for p in picked_now:
+                    oc1, oc2 = st.columns([1, 3])
+                    oc1.link_button(f"Open {p}", platform_open_url(p, ss[f"{kp}_format"], owner),
+                                    key=f"{kp}_open_{p}", use_container_width=True)
+                    oc2.caption(open_instructions(p, ss[f"{kp}_format"]))
 
         def _submit() -> None:
             """Runs as a button callback, so it may reset widget state safely."""

@@ -4,9 +4,10 @@ The app includes a direct social publisher in the **Publish** workspace. It uses
 
 ## Included
 - Instagram, Facebook Pages, and LinkedIn
-- Image/video posts, supported carousels, and Stories where the platform API supports them
+- Image/video posts, Reels, supported carousels, and Stories where the platform API supports them
 - Account connection through Meta and LinkedIn OAuth; access tokens are encrypted at rest
 - Immediate or scheduled publishing, with a timestamped queue and explicit publish confirmation
+- Optional links to finish composing on each platform's own site; media must be attached there manually
 
 ## Setup
 

@@ -169,7 +169,8 @@ The **Publish** workspace uses [direct_social_publisher.py](./direct_social_publ
 - Configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in deployment secrets to enable the Media library. Uploads are saved to Cloudinary and can be selected in Compose; direct public HTTPS media URLs remain supported.
 - Uploaded media is publicly accessible so the social platforms can retrieve it. Do not upload confidential or client-sensitive files. Each standard upload is limited to 100 MB.
 - For hosted deployments, point `SCHEDULER_DB` to persistent storage so the saved-media library and scheduled queue survive app restarts.
-- The compose view supports posts, scheduled posts, carousels, and Stories where supported by the selected platform.
+- The compose view supports posts, Reels, scheduled posts, carousels, and Stories where supported by the selected platform. LinkedIn publishes a selected Reel as a regular video post.
+- Optional platform links open the selected service so users can finish posting there; media is not transferred or attached automatically.
 - A confirmation checkbox is required before jobs are queued. The queue records timestamps and statuses; a scheduler in the Streamlit server process publishes due jobs. Run the module's `--worker` process with the same persistent SQLite database if scheduled jobs must continue when the UI server is unavailable.
 - Never commit OAuth credentials, tokens, the encryption key, or the generated `social_queue.db` file. Review and approve financial promotions through the firm's compliance process before publishing.
 
