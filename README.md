@@ -31,13 +31,13 @@ Generate the encryption key with:
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-The app is already wired to `direct_social_publisher.py`; authenticated users open **Publish** in the workspace navigation. Configure the OAuth redirect URI and encryption key at app level. Each user enters their own Meta and/or LinkedIn OAuth App ID and secret in **Publish → Connect accounts**. These credentials are encrypted per user in the publisher database and are never shown again after saving. Each developer app must allow the exact configured redirect URI. Meta credentials connect Facebook Pages and their linked Instagram Professional accounts; LinkedIn credentials connect a member account.
+The app is already wired to `direct_social_publisher.py`; authenticated users open **Publish** in the workspace navigation. Configure the OAuth redirect URI, OAuth app credentials, and encryption key in deployment secrets. Register the exact redirect URI in each developer app. The publisher uses one shared connected social account per platform across the app; every signed-in app user can publish through these shared accounts. Access tokens are encrypted in the publisher database. Meta connects Facebook Pages and their linked Instagram Professional accounts; LinkedIn connects a member account.
 
 Legacy single-account access tokens are supported as an optional fallback. Platform API versions can be configured with `META_GRAPH_VERSION` and `LINKEDIN_VERSION`. `SCHEDULER_DB` can point to a persistent SQLite path; the default is `social_queue.db`.
 
 ## Media and publishing
 
-In **Publish → Media library**, upload JPG, PNG, GIF, MP4, MOV, or M4V files (up to 100 MB each). Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in deployment secrets to enable uploads. The app saves media to Cloudinary and records each user's library in the publisher SQLite database; select saved files from **Compose & schedule**. Existing direct public HTTPS URLs are still supported.
+In **Publish → Media library**, upload JPG, PNG, GIF, MP4, MOV, or M4V files (up to 100 MB each). Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in deployment secrets to enable uploads. The app saves media to Cloudinary and records the shared library in the publisher SQLite database; select saved files from **Compose & schedule**. Existing direct public HTTPS URLs are still supported.
 
 Cloudinary media URLs are public so Instagram, Facebook, and LinkedIn can retrieve them. Do not upload confidential or client-sensitive files. For hosted deployments, configure `SCHEDULER_DB` to point to persistent storage so the saved-media library and scheduled queue survive app restarts. Cloudinary limits the standard upload endpoint to files up to 100 MB; larger files need a separate chunked-upload configuration.
 
@@ -69,7 +69,7 @@ Official docs:
 - LinkedIn Images API: https://learn.microsoft.com/en-us/linkedin/marketing/community-management/shares/images-api
 
 ## Important production notes
-- This implementation stores user tokens encrypted in SQLite. Protect the encryption key and database, use persistent storage in deployments, and plan for OAuth token expiry/reconnection.
+- This implementation stores shared social account tokens encrypted in SQLite. Protect the encryption key and database, use persistent storage in deployments, and plan for OAuth token expiry/reconnection.
 - The in-app scheduler runs only while the Streamlit server process is running. For reliable 24/7 publishing, run the `--worker` process against the same persistent SQLite database.
 - Platform APIs can change. Carousel support, image count, file requirements, permissions, app review, and account eligibility are controlled by each platform.
 - Meta's carousel media processing can take time. If it is still processing after the polling window, the module reports that rather than publishing an unready container.

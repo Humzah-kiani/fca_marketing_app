@@ -478,9 +478,7 @@ if active_section == "Post Tracker":
 
 # -------------------------------------------------------------- Publish
 if active_section == "Publish":
-    render_direct_social_publisher(
-        owner=str(st.session_state.auth_user_row["advisor_id"])
-    )
+    render_direct_social_publisher()
 
 # ----------------------------------------------------------------- History
 if active_section == "History":
