@@ -50,8 +50,7 @@ OAUTH SETUP (one-time, free)
   Meta (Instagram + Facebook):
     1. developers.facebook.com -> Create App -> type "Business" -> add the "Facebook Login
        for Business" product.
-    2. In the app's Basic Settings, copy the App ID / App Secret into META_APP_ID /
-       META_APP_SECRET below.
+    2. Each user enters their own App ID / App Secret in the Connect accounts tab.
     3. Under Facebook Login -> Settings, add this app's deployed URL to "Valid OAuth
        Redirect URIs" and also put that exact URL in OAUTH_REDIRECT_URI below.
     4. The user connecting must be an admin of a Facebook Page (free to create) and, for
@@ -60,17 +59,22 @@ OAUTH SETUP (one-time, free)
   LinkedIn:
     1. developer.linkedin.com -> Create App -> add the "Share on LinkedIn" and "Sign In
        with LinkedIn using OpenID Connect" products.
-    2. Copy the Client ID / Client Secret into LINKEDIN_CLIENT_ID / LINKEDIN_CLIENT_SECRET.
+    2. Each user enters their own Client ID / Client Secret in the Connect accounts tab.
     3. Add the same OAUTH_REDIRECT_URI under Auth -> OAuth 2.0 settings -> Redirect URLs.
 
+  The redirect URI and APP_ENCRYPTION_KEY are configured once by the app owner. User
+  app credentials are stored encrypted per user in SCHEDULER_DB and never displayed
+  after saving.
+
 Secrets (.streamlit/secrets.toml)
-  Required for the Connect buttons (OAuth):
+  Required at app level:
     OAUTH_REDIRECT_URI        (this app's own public URL, e.g. https://yourapp.streamlit.app)
     APP_ENCRYPTION_KEY        (random string; generate with
                                python -c "from cryptography.fernet import Fernet;
                                           print(Fernet.generate_key().decode())")
-    META_APP_ID, META_APP_SECRET
-    LINKEDIN_CLIENT_ID, LINKEDIN_CLIENT_SECRET
+  Each user enters their own Meta and/or LinkedIn OAuth App ID and secret in the
+  Connect accounts tab. These are stored encrypted per user in SCHEDULER_DB; they are
+  never displayed again after saving. Register OAUTH_REDIRECT_URI in each OAuth app.
   Required for the Media library:
     CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET
   Optional legacy fallback (single pre-issued account, no per-user login):
@@ -547,6 +551,11 @@ def _db() -> sqlite3.Connection:
         access_token_enc TEXT NOT NULL, extra_json TEXT DEFAULT '{}',
         connected_at TEXT, expires_at TEXT,
         PRIMARY KEY(owner, platform))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS oauth_apps(
+        owner TEXT NOT NULL, provider TEXT NOT NULL,
+        client_id_enc TEXT NOT NULL, client_secret_enc TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY(owner, provider))""")
     conn.execute("""CREATE TABLE IF NOT EXISTS media_assets(
         asset_id TEXT PRIMARY KEY, owner TEXT NOT NULL, filename TEXT NOT NULL,
         media_type TEXT NOT NULL, url TEXT NOT NULL, bytes INTEGER NOT NULL,
@@ -620,6 +629,56 @@ def get_account(owner: str | None, platform: str) -> dict[str, Any] | None:
 def delete_account(owner: str | None, platform: str) -> None:
     with _DB_LOCK, _conn() as c:
         c.execute("DELETE FROM accounts WHERE owner=? AND platform=?", (_owner_key(owner), platform))
+
+
+def save_oauth_app(owner: str | None, provider: str, client_id: str,
+                   client_secret: str | None) -> None:
+    """Save a user's OAuth application credentials encrypted at rest."""
+    if provider not in ("meta", "linkedin"):
+        raise ValueError(f"Unsupported OAuth provider: {provider}")
+    client_id = client_id.strip()
+    client_secret = (client_secret or "").strip()
+    if not client_id:
+        raise ValueError("Enter the OAuth App ID / Client ID.")
+    if not client_secret:
+        existing = get_oauth_app(owner, provider)
+        if not existing:
+            raise ValueError("Enter the OAuth App Secret / Client Secret.")
+        if client_id != existing["client_id"]:
+            raise ValueError("Enter the new client secret when changing the client ID.")
+        client_secret = existing["client_secret"]
+
+    fernet = _fernet()
+    client_id_enc = fernet.encrypt(client_id.encode()).decode()
+    client_secret_enc = fernet.encrypt(client_secret.encode()).decode()
+    with _DB_LOCK, _conn() as c:
+        c.execute(
+            """INSERT INTO oauth_apps(owner, provider, client_id_enc, client_secret_enc, updated_at)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(owner, provider) DO UPDATE SET
+               client_id_enc=excluded.client_id_enc,
+               client_secret_enc=excluded.client_secret_enc,
+               updated_at=excluded.updated_at""",
+            (_owner_key(owner), provider, client_id_enc, client_secret_enc, iso(utcnow())),
+        )
+
+
+def get_oauth_app(owner: str | None, provider: str) -> dict[str, str] | None:
+    """Return one user's decrypted OAuth app credentials, if configured."""
+    if provider not in ("meta", "linkedin"):
+        raise ValueError(f"Unsupported OAuth provider: {provider}")
+    with _DB_LOCK, _conn() as c:
+        row = c.execute(
+            "SELECT client_id_enc, client_secret_enc FROM oauth_apps WHERE owner=? AND provider=?",
+            (_owner_key(owner), provider),
+        ).fetchone()
+    if not row:
+        return None
+    fernet = _fernet()
+    return {
+        "client_id": fernet.decrypt(row["client_id_enc"].encode()).decode(),
+        "client_secret": fernet.decrypt(row["client_secret_enc"].encode()).decode(),
+    }
 
 
 def cloudinary_configured() -> bool:
@@ -751,26 +810,35 @@ def new_oauth_state() -> str:
     return secrets.token_urlsafe(24)
 
 
-def meta_authorize_url(state: str) -> str:
-    cid = _required_secret("META_APP_ID")
+def _oauth_app_credentials(owner: str | None, provider: str) -> dict[str, str]:
+    app = get_oauth_app(owner, provider)
+    if not app:
+        label = "Meta App ID and App Secret" if provider == "meta" else \
+            "LinkedIn Client ID and Client Secret"
+        raise RuntimeError(f"Enter your {label} in the Connect accounts tab first.")
+    return app
+
+
+def meta_authorize_url(state: str, owner: str | None = None) -> str:
+    cid = _oauth_app_credentials(owner, "meta")["client_id"]
     return (f"https://www.facebook.com/{_meta_version()}/dialog/oauth"
             f"?client_id={quote(cid)}&redirect_uri={quote(_redirect_uri(), safe='')}"
             f"&state={quote(state)}&scope={quote(META_OAUTH_SCOPES)}&response_type=code")
 
 
-def linkedin_authorize_url(state: str) -> str:
-    cid = _required_secret("LINKEDIN_CLIENT_ID")
+def linkedin_authorize_url(state: str, owner: str | None = None) -> str:
+    cid = _oauth_app_credentials(owner, "linkedin")["client_id"]
     return ("https://www.linkedin.com/oauth/v2/authorization?response_type=code"
             f"&client_id={quote(cid)}&redirect_uri={quote(_redirect_uri(), safe='')}"
             f"&state={quote(state)}&scope={quote(LINKEDIN_OAUTH_SCOPES)}")
 
 
-def complete_meta_login(code: str) -> dict[str, Any]:
+def complete_meta_login(code: str, owner: str | None = None) -> dict[str, Any]:
     """Exchanges the auth code for a long-lived user token and lists the user's Pages.
     Returns {"pages": [...]} — the caller (UI) lets the user pick one, then calls
     connect_meta_page(). Raises if the account has no Pages the user administers."""
-    cid = _required_secret("META_APP_ID")
-    secret = _required_secret("META_APP_SECRET")
+    app = _oauth_app_credentials(owner, "meta")
+    cid, secret = app["client_id"], app["client_secret"]
     short = _meta_get("oauth/access_token", "", {
         "client_id": cid, "client_secret": secret,
         "redirect_uri": _redirect_uri(), "code": code})["access_token"]
@@ -807,8 +875,8 @@ def connect_meta_page(owner: str | None, page: dict[str, Any]) -> str:
 
 
 def complete_linkedin_login(owner: str | None, code: str) -> str:
-    cid = _required_secret("LINKEDIN_CLIENT_ID")
-    secret = _required_secret("LINKEDIN_CLIENT_SECRET")
+    app = _oauth_app_credentials(owner, "linkedin")
+    cid, secret = app["client_id"], app["client_secret"]
     r = requests.post("https://www.linkedin.com/oauth/v2/accessToken", timeout=30,
                       data={"grant_type": "authorization_code", "code": code,
                             "redirect_uri": _redirect_uri(), "client_id": cid,
@@ -1082,11 +1150,42 @@ def _oauth_login_group(label: str) -> str:
     return "meta" if label in ("Instagram", "Facebook Page") else "linkedin"
 
 
+def _oauth_credentials_form(kp: str, owner: str | None, provider: str) -> None:
+    provider_label = "Meta" if provider == "meta" else "LinkedIn"
+    app = get_oauth_app(owner, provider)
+    with st.expander(f"{provider_label} developer app credentials", expanded=app is None):
+        st.caption("Your app secret is encrypted at rest and never shown after saving. "
+                   "Register the deployment's OAuth redirect URI in this developer app.")
+        with st.form(f"{kp}_oauth_credentials_{provider}", clear_on_submit=True):
+            client_id = st.text_input(
+                f"{provider_label} {'App ID' if provider == 'meta' else 'Client ID'}",
+                value=app["client_id"] if app else "",
+            )
+            client_secret = st.text_input(
+                f"{provider_label} {'App Secret' if provider == 'meta' else 'Client Secret'}",
+                type="password",
+                help="Leave blank to keep the saved secret unchanged.",
+            )
+            submitted = st.form_submit_button("Save credentials")
+        if submitted:
+            try:
+                save_oauth_app(owner, provider, client_id, client_secret)
+                st.success(f"{provider_label} credentials saved encrypted for your account.")
+            except (RuntimeError, ValueError) as exc:
+                st.error(str(exc))
+        elif app:
+            st.caption("Credentials are saved for your account.")
+
+
 def _accounts_view(kp: str, owner: str | None, allowed: list[str]) -> None:
     ss = st.session_state
     st.caption("Connect your own accounts below. Clicking Connect sends you to Facebook's or "
-               "LinkedIn's own login page — this app never sees or stores your password, only "
-               "the access token they hand back, which is encrypted before it's saved.")
+               "LinkedIn's own login page — this app never sees or stores your social password. "
+               "Use your own developer app credentials below; they and the resulting access "
+               "tokens are encrypted at rest.")
+
+    for group in dict.fromkeys(_oauth_login_group(label) for label in allowed):
+        _oauth_credentials_form(kp, owner, group)
 
     groups_shown: set[str] = set()
     for label in allowed:
@@ -1106,12 +1205,17 @@ def _accounts_view(kp: str, owner: str | None, allowed: list[str]) -> None:
             c2.info("Not connected")
             if group not in groups_shown:  # one Connect button per login group (Meta covers
                 groups_shown.add(group)     # both Instagram + Facebook Page in a single login)
-                if c3.button("Connect", key=f"{kp}_conn_{group}", use_container_width=True):
+                if not get_oauth_app(owner, group):
+                    provider_label = "Meta" if group == "meta" else "LinkedIn"
+                    c3.caption(f"Save your {provider_label} credentials above to connect.")
+                elif c3.button("Connect", key=f"{kp}_conn_{group}", use_container_width=True):
                     state = new_oauth_state()
                     ss[f"{kp}_oauth_state"] = state
                     ss[f"{kp}_oauth_group"] = group
+                    ss[f"{kp}_oauth_owner"] = _owner_key(owner)
                     try:
-                        url = meta_authorize_url(state) if group == "meta" else linkedin_authorize_url(state)
+                        url = meta_authorize_url(state, owner) if group == "meta" \
+                            else linkedin_authorize_url(state, owner)
                         label = f"Continue to {('Facebook' if group == 'meta' else 'LinkedIn')} login \u2192"
                         st.markdown(_external_markdown_link(label, url))
                         st.caption("Follow the link above, approve access, then you'll land back here.")
@@ -1171,16 +1275,19 @@ def render_direct_social_publisher(
         state = qp.get("state", "")
         expected_state = ss.get(f"{kp}_oauth_state")
         group = ss.get(f"{kp}_oauth_group")
+        expected_owner = ss.get(f"{kp}_oauth_owner")
         st.query_params.clear()
-        if not state or state != expected_state or not group:
+        if not state or state != expected_state or not group \
+                or expected_owner != _owner_key(owner):
             st.error("Login link expired, was already used, or didn't match this session. "
                      "Please click Connect again.")
         else:
             ss.pop(f"{kp}_oauth_state", None)
             ss.pop(f"{kp}_oauth_group", None)
+            ss.pop(f"{kp}_oauth_owner", None)
             try:
                 if group == "meta":
-                    result = complete_meta_login(code)
+                    result = complete_meta_login(code, owner)
                     pages = result["pages"]
                     if len(pages) == 1:
                         st.success(connect_meta_page(owner, pages[0]))

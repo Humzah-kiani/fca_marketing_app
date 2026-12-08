@@ -165,7 +165,7 @@ Built on the Pillow rendering engine in [post_studio.py](file:///c:/Users/user/O
 
 The **Publish** workspace uses [direct_social_publisher.py](./direct_social_publisher.py) to connect and publish to Instagram, Facebook Pages, and LinkedIn through their official APIs. Users connect accounts with the platform's OAuth flow; the app stores access tokens encrypted in the local SQLite publisher database, scoped to the logged-in advisor.
 
-- Configure `OAUTH_REDIRECT_URI`, `APP_ENCRYPTION_KEY`, `META_APP_ID`, `META_APP_SECRET`, `LINKEDIN_CLIENT_ID`, and `LINKEDIN_CLIENT_SECRET` in deployment secrets. Register the exact redirect URI in each developer app.
+- Configure `OAUTH_REDIRECT_URI` and `APP_ENCRYPTION_KEY` in deployment secrets. Each advisor enters their own Meta and/or LinkedIn OAuth App ID and secret in **Connect accounts**; credentials are encrypted per advisor in the publisher database and are not displayed again after saving. Register the exact configured redirect URI in each developer app.
 - Configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in deployment secrets to enable the Media library. Uploads are saved to Cloudinary and can be selected in Compose; direct public HTTPS media URLs remain supported.
 - Uploaded media is publicly accessible so the social platforms can retrieve it. Do not upload confidential or client-sensitive files. Each standard upload is limited to 100 MB.
 - For hosted deployments, point `SCHEDULER_DB` to persistent storage so the saved-media library and scheduled queue survive app restarts.

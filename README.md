@@ -20,10 +20,6 @@ Configure these values in `.streamlit/secrets.toml` or the deployment's secret m
 ```toml
 OAUTH_REDIRECT_URI = "https://your-deployed-app.example"
 APP_ENCRYPTION_KEY = "paste-generated-value-here"
-META_APP_ID = "your-meta-app-id"
-META_APP_SECRET = "your-meta-app-secret"
-LINKEDIN_CLIENT_ID = "your-linkedin-client-id"
-LINKEDIN_CLIENT_SECRET = "your-linkedin-client-secret"
 CLOUDINARY_CLOUD_NAME = "your-cloud-name"
 CLOUDINARY_API_KEY = "your-cloudinary-api-key"
 CLOUDINARY_API_SECRET = "your-cloudinary-api-secret"
@@ -35,7 +31,7 @@ Generate the encryption key with:
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-The app is already wired to `direct_social_publisher.py`; authenticated users open **Publish** in the workspace navigation. Set the OAuth redirect URI to the app's public URL and add that exact URI to the Meta and LinkedIn developer app settings. Meta credentials connect Facebook Pages and their linked Instagram Professional accounts; LinkedIn credentials connect a member account.
+The app is already wired to `direct_social_publisher.py`; authenticated users open **Publish** in the workspace navigation. Configure the OAuth redirect URI and encryption key at app level. Each user enters their own Meta and/or LinkedIn OAuth App ID and secret in **Publish → Connect accounts**. These credentials are encrypted per user in the publisher database and are never shown again after saving. Each developer app must allow the exact configured redirect URI. Meta credentials connect Facebook Pages and their linked Instagram Professional accounts; LinkedIn credentials connect a member account.
 
 Legacy single-account access tokens are supported as an optional fallback. Platform API versions can be configured with `META_GRAPH_VERSION` and `LINKEDIN_VERSION`. `SCHEDULER_DB` can point to a persistent SQLite path; the default is `social_queue.db`.
 
