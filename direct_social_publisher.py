@@ -1,5 +1,5 @@
 """
-Direct Social Publisher for Streamlit  (v3: "Login with ..." OAuth + scheduling + timestamps)
+Direct Social Publisher for Streamlit  (v4: enter your own credentials in the UI)
 -------------------------------------------------------------------------------------------
 Official Meta Graph API (Instagram + Facebook Pages) and LinkedIn REST APIs.
 Everything here is free to use: Meta and LinkedIn do not charge for posting through their
@@ -12,6 +12,20 @@ Single-user app
   no account-switching, and nothing resembling multi-tenant SaaS: whoever opens this
   app sees the same connected Instagram/Facebook/LinkedIn accounts and the same queue.
   If you need separate logins for separate people, that's a different kind of app.
+
+What's new in v4
+  * Nothing has to be pre-saved in secrets.toml any more. In "Manage connected accounts"
+    you enter YOUR OWN credentials inside the app:
+      - an access token for Facebook + Instagram (one token links the Page AND its
+        Instagram account; a user token lets you pick the Page, a Page token connects it)
+      - an access token for LinkedIn (optionally an author URN, e.g. a Company Page)
+      - optionally your developer-app keys, which switch on the one-click Login buttons
+    Each token is verified against the platform before it is saved, then stored encrypted.
+  * Passwords are still never requested. Meta and LinkedIn do not let third-party apps
+    post with a username/password; tokens are the only supported way.
+  * APP_ENCRYPTION_KEY is now optional: if absent, a random key file is created next to
+    the SQLite DB (<db>.key, chmod 600). Set the secret in production so the key lives
+    apart from the data.
 
 What's new vs v2
   * Real "Login with Facebook/Instagram" and "Login with LinkedIn" buttons. You click
@@ -74,7 +88,8 @@ OAUTH SETUP (one-time, free)
     3. Add the same OAUTH_REDIRECT_URI under Auth -> OAuth 2.0 settings -> Redirect URLs.
 
 Secrets (.streamlit/secrets.toml)
-  Required for the Connect buttons (OAuth):
+  Optional now: everything below can instead be entered in the app (App keys tab).
+  For the Connect buttons (OAuth):
     OAUTH_REDIRECT_URI        (this app's own public URL, e.g. https://yourapp.streamlit.app)
     APP_ENCRYPTION_KEY        (random string; generate with
                                python -c "from cryptography.fernet import Fernet;
@@ -224,11 +239,23 @@ def _load_secrets() -> dict[str, Any]:
     return _SECRETS_CACHE
 
 
-def _required_secret(name: str) -> str:
+def _cfg(name: str) -> str:
+    """A setting from secrets/env first, then from values the user entered in the UI."""
     value = _load_secrets().get(name, "")
+    if value:
+        return str(value)
+    try:
+        return get_setting(name)
+    except Exception:
+        return ""
+
+
+def _required_secret(name: str) -> str:
+    value = _cfg(name)
     if not value:
-        raise RuntimeError(f"Missing secret {name}. Add it to .streamlit/secrets.toml.")
-    return str(value)
+        raise RuntimeError(f"Missing {name}. Enter it under 'App keys' in the app "
+                           "or add it to .streamlit/secrets.toml.")
+    return value
 
 
 # --------------------------------------------------------------------------------------
@@ -545,8 +572,12 @@ _DB_LOCK = threading.Lock()
 _WAKE = threading.Event()
 
 
+def _db_path() -> str:
+    return _DB_PATH_OVERRIDE or str(_load_secrets().get("SCHEDULER_DB", "social_queue.db"))
+
+
 def _db() -> sqlite3.Connection:
-    path = _DB_PATH_OVERRIDE or str(_load_secrets().get("SCHEDULER_DB", "social_queue.db"))
+    path = _db_path()
     conn = sqlite3.connect(path, timeout=30, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -564,6 +595,8 @@ def _db() -> sqlite3.Connection:
         access_token_enc TEXT NOT NULL, extra_json TEXT DEFAULT '{}',
         connected_at TEXT, expires_at TEXT,
         PRIMARY KEY(owner, platform))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS app_settings(
+        name TEXT PRIMARY KEY, value_enc TEXT NOT NULL, updated_at TEXT)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS media_assets(
         asset_id TEXT PRIMARY KEY, owner TEXT NOT NULL, filename TEXT NOT NULL,
         media_type TEXT NOT NULL, url TEXT NOT NULL, bytes INTEGER NOT NULL,
@@ -599,11 +632,16 @@ def _fernet():
                            "pip install cryptography") from exc
     raw = str(_load_secrets().get("APP_ENCRYPTION_KEY", "")).encode()
     if not raw:
-        raise RuntimeError(
-            "Missing secret APP_ENCRYPTION_KEY. Generate one with:\n"
-            "  python -c \"from cryptography.fernet import Fernet; "
-            "print(Fernet.generate_key().decode())\"\n"
-            "and add it to .streamlit/secrets.toml.")
+        # No key configured: use (or create once) a random key file next to the DB.
+        key_path = Path(_db_path() + ".key")
+        if not key_path.exists():
+            try:
+                fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "w") as fh:
+                    fh.write(secrets.token_urlsafe(32))
+            except FileExistsError:
+                pass  # another thread/process created it first
+        raw = key_path.read_text().strip().encode()
     return Fernet(base64.urlsafe_b64encode(hashlib.sha256(raw).digest()))
 
 
@@ -644,6 +682,23 @@ def delete_account(platform: str) -> None:
     with _ACCOUNTS_LOCK, _DB_LOCK, _conn() as conn:
         conn.execute("DELETE FROM accounts WHERE owner=? AND platform=?",
                      (_SINGLE_OWNER, platform))
+
+
+def save_setting(name: str, value: str) -> None:
+    """Store a user-entered setting (e.g. an app key) encrypted at rest."""
+    encrypted = _fernet().encrypt(value.encode()).decode()
+    with _DB_LOCK, _conn() as conn:
+        conn.execute(
+            """INSERT INTO app_settings(name, value_enc, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(name) DO UPDATE SET value_enc=excluded.value_enc,
+               updated_at=excluded.updated_at""",
+            (name, encrypted, iso(utcnow())))
+
+
+def get_setting(name: str) -> str:
+    with _DB_LOCK, _conn() as conn:
+        row = conn.execute("SELECT value_enc FROM app_settings WHERE name=?", (name,)).fetchone()
+    return _fernet().decrypt(row["value_enc"].encode()).decode() if row else ""
 
 
 def cloudinary_configured() -> bool:
@@ -846,6 +901,62 @@ def complete_linkedin_login(code: str) -> str:
     save_account("LinkedIn", token, {"author_urn": author, "name": info.get("name", "")},
                 expires_at)
     return f'Connected LinkedIn as {info.get("name", author)}.'
+
+
+# --------------------------------------------------------------------------------------
+# Connect with a token the user pastes in (no developer-app keys or redirect needed).
+# Every token is verified with a live API call BEFORE it is saved.
+# --------------------------------------------------------------------------------------
+def discover_meta_pages(token: str) -> list[dict[str, Any]]:
+    """Accepts a Facebook USER token (returns all Pages you admin) or a PAGE token (returns
+    that Page). Each result has id, name, access_token and instagram_business_account."""
+    cid, secret = _cfg("META_APP_ID"), _cfg("META_APP_SECRET")
+    if cid and secret:  # upgrade a short-lived token to a long-lived one when we can
+        try:
+            token = _meta_get("oauth/access_token", "", {
+                "grant_type": "fb_exchange_token", "client_id": cid,
+                "client_secret": secret, "fb_exchange_token": token})["access_token"]
+        except Exception:
+            pass
+    fields = "id,name,access_token,instagram_business_account{id,username}"
+    try:
+        pages = _meta_get("me/accounts", token, {"fields": fields}).get("data", [])
+    except RuntimeError:
+        pages = []
+    if pages:
+        return pages
+    # Not a user token with Pages. A Page token can read the Instagram field on "me";
+    # a plain user node rejects that field, which tells the two apart.
+    try:
+        me = _meta_get("me", token, {"fields": "id,name,instagram_business_account{id,username}"})
+    except RuntimeError as exc:
+        raise RuntimeError("That token has no Facebook Pages (or is invalid/expired). Use a "
+                           "token with pages_show_list from an admin of a Page, or a Page "
+                           "access token.") from exc
+    return [{"id": me["id"], "name": me.get("name", me["id"]), "access_token": token,
+             "instagram_business_account": me.get("instagram_business_account")}]
+
+
+def connect_linkedin_token(token: str, author_urn: str = "") -> str:
+    """Verify a pasted LinkedIn token and save it. The author URN is detected from the
+    token's profile unless one is supplied (e.g. urn:li:organization:123)."""
+    urn, name = author_urn.strip(), ""
+    try:
+        me = requests.get("https://api.linkedin.com/v2/userinfo",
+                          headers={"Authorization": f"Bearer {token}"}, timeout=30)
+        _http_error(me)
+        info = me.json()
+        name = info.get("name", "")
+        urn = urn or f"urn:li:person:{info['sub']}"
+    except Exception as exc:
+        if not urn:
+            raise RuntimeError("Couldn't read your LinkedIn profile with this token. Make sure "
+                               "it has the openid and profile scopes, or enter the Author URN "
+                               f"yourself. ({exc})") from exc
+    if not urn.startswith(("urn:li:person:", "urn:li:organization:")):
+        raise ValueError("Author URN must start with urn:li:person: or urn:li:organization:")
+    save_account("LinkedIn", token, {"author_urn": urn, "name": name or urn})
+    return f"Connected LinkedIn as {name or urn}."
 
 
 # --------------------------------------------------------------------------------------
@@ -1104,12 +1215,30 @@ def is_connected(label: str) -> bool:
     return get_account(_platform_for_connect(label)) is not None or _legacy_secret_connected(label)
 
 
+def _flash(kp: str, level: str, text: str) -> None:
+    """Show a message on the next rerun (st.rerun() would otherwise swallow it)."""
+    st.session_state[f"{kp}_flash"] = (level, text)
+
+
+def _oauth_ready(group: str) -> bool:
+    """True when the 'Login with ...' button can work (app credentials + redirect URI)."""
+    if not _cfg("OAUTH_REDIRECT_URI"):
+        return False
+    if group == "meta":
+        return bool(_cfg("META_APP_ID") and _cfg("META_APP_SECRET"))
+    return bool(_cfg("LINKEDIN_CLIENT_ID") and _cfg("LINKEDIN_CLIENT_SECRET"))
+
+
 def _accounts_view(kp: str, allowed: list[str]) -> None:
     ss = st.session_state
-    st.caption("Connect your accounts below. Clicking Connect sends you to Facebook's or "
-               "LinkedIn's own login page — this app never sees or stores your password, only "
-               "the access token they hand back, which is written straight into this app's own "
-               "Streamlit secrets.")
+    flash = ss.pop(f"{kp}_flash", None)
+    if flash:
+        getattr(st, flash[0])(flash[1])
+
+    st.caption("Connect your own accounts: use the Login buttons (if you've added your app "
+               "credentials) or paste your own access token below. Either way this app never "
+               "asks for or stores your social-media password, only the access token, which "
+               "is encrypted in this app's database.")
 
     groups_shown: set[str] = set()
     for label in allowed:
@@ -1132,16 +1261,18 @@ def _accounts_view(kp: str, allowed: list[str]) -> None:
                     st.error(f"Couldn't disconnect: {exc}")
         else:
             c2.info("Not connected")
-            if group not in groups_shown:  # one Connect button per login group (Meta covers
-                groups_shown.add(group)     # both Instagram + Facebook Page in a single login)
+            if not _oauth_ready(group):
+                c3.caption("Paste a token below")
+            elif group not in groups_shown:  # one Connect button per login group (Meta covers
+                groups_shown.add(group)      # both Instagram + Facebook Page in a single login)
                 if c3.button("Connect", key=f"{kp}_conn_{group}", use_container_width=True):
                     state = new_oauth_state()
                     ss[f"{kp}_oauth_state"] = state
                     ss[f"{kp}_oauth_group"] = group
                     try:
                         url = meta_authorize_url(state) if group == "meta" else linkedin_authorize_url(state)
-                        label = f"Continue to {('Facebook' if group == 'meta' else 'LinkedIn')} login \u2192"
-                        st.markdown(_external_markdown_link(label, url))
+                        link_label = f"Continue to {('Facebook' if group == 'meta' else 'LinkedIn')} login →"
+                        st.markdown(_external_markdown_link(link_label, url))
                         st.caption("Follow the link above, approve access, then you'll land back here.")
                     except Exception as exc:
                         st.error(f"Can't start login: {exc}")
@@ -1159,10 +1290,102 @@ def _accounts_view(kp: str, allowed: list[str]) -> None:
             try:
                 msg = connect_meta_page(pending_pages[idx])
                 del ss[f"{kp}_pending_meta_pages"]
-                st.success(msg)
+                _flash(kp, "success", msg)
                 st.rerun()
             except Exception as exc:
                 st.error(f"Couldn't finish connecting: {exc}")
+
+    _credentials_forms(kp, allowed)
+
+
+def _credentials_forms(kp: str, allowed: list[str]) -> None:
+    """Let the user enter their OWN credentials in the UI: access tokens for each platform
+    and (optionally) their developer-app keys for the Login buttons. Passwords are never
+    requested: Meta and LinkedIn only allow third-party posting through tokens."""
+    ss = st.session_state
+    has_meta = any(p in allowed for p in ("Instagram", "Facebook Page"))
+    has_li = "LinkedIn" in allowed
+
+    st.markdown("---")
+    st.markdown("**Enter your own credentials**")
+    titles = (["Facebook + Instagram"] if has_meta else []) + \
+             (["LinkedIn"] if has_li else []) + ["App keys (Login buttons)"]
+    tabs = dict(zip(titles, st.tabs(titles)))
+
+    if has_meta:
+        with tabs["Facebook + Instagram"]:
+            st.caption("Paste a Facebook access token for your own Meta app (e.g. from the Graph "
+                       "API Explorer) with pages_show_list, pages_manage_posts, "
+                       "pages_read_engagement, instagram_basic and instagram_content_publish. "
+                       "A user token lets you pick a Page; a Page token connects that Page "
+                       "directly. One token links the Page and its Instagram account.")
+            with st.form(f"{kp}_meta_tok_form", clear_on_submit=True):
+                token = st.text_input("Access token", type="password")
+                go = st.form_submit_button("Verify & connect")
+            if go:
+                token = token.strip()
+                if not token:
+                    st.warning("Paste an access token first.")
+                else:
+                    try:
+                        pages = discover_meta_pages(token)
+                        if len(pages) == 1:
+                            _flash(kp, "success", connect_meta_page(pages[0]))
+                        else:
+                            ss[f"{kp}_pending_meta_pages"] = pages
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Couldn't verify token: {str(exc).replace(token, '***')}")
+
+    if has_li:
+        with tabs["LinkedIn"]:
+            st.caption("Paste a LinkedIn access token with the w_member_social scope (and openid/"
+                       "profile so your profile can be detected). To post as a Company Page "
+                       "instead, enter its URN (urn:li:organization:123) and use a token with "
+                       "w_organization_social.")
+            with st.form(f"{kp}_li_tok_form", clear_on_submit=True):
+                token = st.text_input("Access token", type="password")
+                urn = st.text_input("Author URN (optional)", placeholder="urn:li:person:abc123")
+                go = st.form_submit_button("Verify & connect")
+            if go:
+                token = token.strip()
+                if not token:
+                    st.warning("Paste an access token first.")
+                else:
+                    try:
+                        _flash(kp, "success", connect_linkedin_token(token, urn))
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Couldn't verify token: {str(exc).replace(token, '***')}")
+
+    with tabs["App keys (Login buttons)"]:
+        st.caption("Optional. Enter your own developer-app keys to turn on the one-click Login "
+                   "buttons above. Leave a field empty to keep what's saved. Values are stored "
+                   "encrypted; they are not sent anywhere except Meta/LinkedIn.")
+        fields = [("OAUTH_REDIRECT_URI", "Redirect URI (this app's public URL)", False)]
+        if has_meta:
+            fields += [("META_APP_ID", "Meta App ID", False),
+                       ("META_APP_SECRET", "Meta App Secret", True)]
+        if has_li:
+            fields += [("LINKEDIN_CLIENT_ID", "LinkedIn Client ID", False),
+                       ("LINKEDIN_CLIENT_SECRET", "LinkedIn Client Secret", True)]
+        with st.form(f"{kp}_appkeys_form", clear_on_submit=True):
+            values = {}
+            for name, text, secret in fields:
+                tag = " (saved)" if _cfg(name) else ""
+                values[name] = st.text_input(text + tag, type="password" if secret else "default",
+                                             key=f"{kp}_cfg_{name}")
+            saved = st.form_submit_button("Save app keys")
+        if saved:
+            try:
+                for name, value in values.items():
+                    if value.strip():
+                        save_setting(name, value.strip())
+                _flash(kp, "success", "App keys saved.")
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Couldn't save: {exc}")
+
 
 
 def render_direct_social_publisher(
