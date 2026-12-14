@@ -27,8 +27,9 @@ def test_cloudinary_signature_sorts_parameters():
     assert actual == expected
 
 
-def test_upload_saves_asset_to_shared_library(monkeypatch, tmp_path):
+def test_upload_saves_asset_to_owner_library(monkeypatch, tmp_path):
     publisher.configure(db_path=str(tmp_path / "publisher.sqlite"))
+    publisher.set_current_owner("test-user")
     monkeypatch.setattr(
         publisher,
         "_load_secrets",
@@ -55,6 +56,7 @@ def test_upload_saves_asset_to_shared_library(monkeypatch, tmp_path):
     assert asset["media_type"] == "video"
     assert asset["url"].endswith("clip.mp4")
     assert publisher.list_media_assets() == [asset]
+    assert publisher.list_media_assets(owner_id="another-user") == []
 
 
 def test_upload_rejects_unsupported_media_before_network(monkeypatch):

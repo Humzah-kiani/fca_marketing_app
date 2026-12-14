@@ -6,6 +6,7 @@ import direct_social_publisher as publisher
 
 def configure_oauth_test(monkeypatch, tmp_path):
     publisher.configure(db_path=str(tmp_path / "oauth.sqlite"))
+    publisher.set_current_owner("test-user")
     monkeypatch.setattr(
         publisher,
         "_load_secrets",
@@ -22,20 +23,26 @@ def configure_oauth_test(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("platform", publisher.PLATFORMS)
-def test_reel_requires_one_video(platform):
+def test_reel_requires_one_video(platform, monkeypatch):
+    monkeypatch.setattr(publisher, "_load_secrets", lambda: {"CLOUDINARY_CLOUD_NAME": "demo"})
+    media_url = (
+        "https://res.cloudinary.com/demo/video/upload/clip.mp4"
+        if platform == "LinkedIn"
+        else "https://example.com/clip.mp4"
+    )
     publisher.validate_job(platform, "Reel", [
-        {"url": "https://example.com/clip.mp4", "type": "video"},
+        {"url": media_url, "type": "video"},
     ], "A caption")
 
     with pytest.raises(ValueError, match="exactly 1 video"):
         publisher.validate_job(platform, "Reel", [
-            {"url": "https://example.com/photo.jpg", "type": "image"},
+            {"url": media_url.replace("clip.mp4", "photo.jpg"), "type": "image"},
         ], "A caption")
 
     with pytest.raises(ValueError, match="exactly 1 media item"):
         publisher.validate_job(platform, "Reel", [
-            {"url": "https://example.com/first.mp4", "type": "video"},
-            {"url": "https://example.com/second.mp4", "type": "video"},
+            {"url": media_url.replace("clip.mp4", "first.mp4"), "type": "video"},
+            {"url": media_url.replace("clip.mp4", "second.mp4"), "type": "video"},
         ], "A caption")
 
 
@@ -53,7 +60,7 @@ def test_facebook_reel_uses_reels_upload_endpoint(monkeypatch):
 
     monkeypatch.setattr(
         publisher, "get_account",
-        lambda platform: {
+        lambda platform, owner_id=None: {
             "access_token": "test-token",
             "extra": {"page_id": "page-123"},
         },
@@ -94,7 +101,7 @@ def test_external_markdown_link_encodes_markdown_delimiters():
     )
 
 
-def test_connected_account_token_is_encrypted_in_shared_database(monkeypatch, tmp_path):
+def test_connected_account_token_is_encrypted_and_scoped_to_owner(monkeypatch, tmp_path):
     configure_oauth_test(monkeypatch, tmp_path)
     publisher.save_account(
         "Facebook Page",
@@ -108,12 +115,13 @@ def test_connected_account_token_is_encrypted_in_shared_database(monkeypatch, tm
 
     with publisher._conn() as conn:
         rows = conn.execute(
-            "SELECT owner, access_token_enc FROM accounts WHERE platform=?",
+            "SELECT owner, access_token_enc FROM dsp_accounts WHERE platform=?",
             ("Facebook Page",),
         ).fetchall()
     assert len(rows) == 1
-    assert rows[0]["owner"] == publisher._SINGLE_OWNER
+    assert rows[0]["owner"] == "test-user"
     assert "secret-access-token" not in rows[0]["access_token_enc"]
+    assert publisher.get_account("Facebook Page", owner_id="another-user") is None
 
 
 def test_oauth_urls_use_app_level_client_ids_without_exposing_secrets(monkeypatch, tmp_path):
