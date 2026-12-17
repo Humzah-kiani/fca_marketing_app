@@ -29,7 +29,6 @@ def test_cloudinary_signature_sorts_parameters():
 
 def test_upload_saves_asset_to_owner_library(monkeypatch, tmp_path):
     publisher.configure(db_path=str(tmp_path / "publisher.sqlite"))
-    publisher.set_current_owner("test-user")
     monkeypatch.setattr(
         publisher,
         "_load_secrets",
@@ -48,15 +47,15 @@ def test_upload_saves_asset_to_owner_library(monkeypatch, tmp_path):
     monkeypatch.setattr(publisher.requests, "post", fake_post)
 
     asset = publisher.upload_media_asset(
-        "campaign.mp4", b"video bytes", "video/mp4"
+        "campaign.mp4", b"video bytes", "video/mp4", owner="test-user"
     )
 
     assert requests[0][0] == "https://api.cloudinary.com/v1_1/demo/video/upload"
     assert requests[0][1]["data"]["api_key"] == "api-key"
     assert asset["media_type"] == "video"
     assert asset["url"].endswith("clip.mp4")
-    assert publisher.list_media_assets() == [asset]
-    assert publisher.list_media_assets(owner_id="another-user") == []
+    assert publisher.list_media_assets(owner="test-user") == [asset]
+    assert publisher.list_media_assets(owner="another-user") == []
 
 
 def test_upload_rejects_unsupported_media_before_network(monkeypatch):

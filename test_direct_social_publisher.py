@@ -6,7 +6,6 @@ import direct_social_publisher as publisher
 
 def configure_oauth_test(monkeypatch, tmp_path):
     publisher.configure(db_path=str(tmp_path / "oauth.sqlite"))
-    publisher.set_current_owner("test-user")
     monkeypatch.setattr(
         publisher,
         "_load_secrets",
@@ -107,21 +106,22 @@ def test_connected_account_token_is_encrypted_and_scoped_to_owner(monkeypatch, t
         "Facebook Page",
         "secret-access-token",
         {"page_id": "page-123", "page_name": "Test Page"},
+        owner="test-user",
     )
 
-    account = publisher.get_account("Facebook Page")
+    account = publisher.get_account("Facebook Page", owner="test-user")
     assert account["access_token"] == "secret-access-token"
     assert account["extra"] == {"page_id": "page-123", "page_name": "Test Page"}
 
     with publisher._conn() as conn:
         rows = conn.execute(
-            "SELECT owner, access_token_enc FROM dsp_accounts WHERE platform=?",
+            "SELECT owner, access_token_enc FROM accounts WHERE platform=?",
             ("Facebook Page",),
         ).fetchall()
     assert len(rows) == 1
     assert rows[0]["owner"] == "test-user"
     assert "secret-access-token" not in rows[0]["access_token_enc"]
-    assert publisher.get_account("Facebook Page", owner_id="another-user") is None
+    assert publisher.get_account("Facebook Page", owner="another-user") is None
 
 
 def test_oauth_urls_use_app_level_client_ids_without_exposing_secrets(monkeypatch, tmp_path):
@@ -185,10 +185,10 @@ def test_linkedin_callback_exchanges_code_with_app_level_credentials(monkeypatch
     monkeypatch.setattr(publisher.requests, "post", fake_post)
     monkeypatch.setattr(publisher.requests, "get", fake_get)
 
-    result = publisher.complete_linkedin_login("authorization-code")
+    result = publisher.complete_linkedin_login("authorization-code", owner="test-user")
 
     assert result == "Connected LinkedIn as Advisor."
     assert post_calls[0][1]["data"]["client_id"] == "linkedin-client"
     assert post_calls[0][1]["data"]["client_secret"] == "linkedin-secret"
     assert get_calls[0][1]["headers"]["Authorization"] == "Bearer member-token"
-    assert publisher.get_account("LinkedIn")["access_token"] == "member-token"
+    assert publisher.get_account("LinkedIn", owner="test-user")["access_token"] == "member-token"
