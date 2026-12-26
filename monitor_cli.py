@@ -29,7 +29,7 @@ def main():
         else:
             print(
                 f"CHANGE: {c['section']} ({c['url']}) — "
-                f"{len(c.get('flagged_post_ids', []))} post(s) flagged for review "
+                f"{c.get('flagged_count', 0)} post(s) flagged for review "
                 f"(change_log_id={c['change_log_id']})"
             )
 

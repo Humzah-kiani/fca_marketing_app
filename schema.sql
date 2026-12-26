@@ -69,6 +69,8 @@ CREATE TABLE IF NOT EXISTS generation_batches (
     -- generation so it can be shown in the app history and audit trail.
     used_clauses           JSONB
 );
+CREATE INDEX IF NOT EXISTS idx_generation_batches_fca_snapshot
+    ON generation_batches USING GIN (fca_sections_snapshot jsonb_path_ops);
 
 -- One row per generated post/carousel text.
 CREATE TABLE IF NOT EXISTS generated_posts (
@@ -89,6 +91,8 @@ CREATE TABLE IF NOT EXISTS fca_change_log (
     new_hash     TEXT,
     summary      TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_fca_change_log_detected_at
+    ON fca_change_log(detected_at DESC, id DESC);
 
 -- Links a generated_post to the fca_change_log entry that flagged it, so
 -- advisers can be notified and the flag can be tracked to resolution.
@@ -105,3 +109,4 @@ CREATE TABLE IF NOT EXISTS post_flags (
 CREATE INDEX IF NOT EXISTS idx_generated_posts_batch ON generated_posts(batch_id);
 CREATE INDEX IF NOT EXISTS idx_post_flags_post ON post_flags(post_id);
 CREATE INDEX IF NOT EXISTS idx_post_flags_unresolved ON post_flags(resolved) WHERE resolved = FALSE;
+CREATE INDEX IF NOT EXISTS idx_post_flags_change_log ON post_flags(change_log_id);

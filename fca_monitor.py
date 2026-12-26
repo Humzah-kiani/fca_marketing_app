@@ -17,6 +17,7 @@ How the flagging works:
 import datetime
 import hashlib
 import io
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 from bs4 import BeautifulSoup
@@ -91,6 +92,13 @@ def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _fetch_text_result(url: str) -> tuple[str | None, Exception | None]:
+    try:
+        return _fetch_text(url), None
+    except Exception as exc:
+        return None, exc
+
+
 def ensure_sections_seeded():
     """Insert a row for every tracked section if it doesn't exist yet."""
     for key, meta in FCA_SECTIONS.items():
@@ -136,75 +144,79 @@ def check_for_updates() -> list:
     )
     now = datetime.datetime.utcnow()
 
-    for sec in sections:
-        try:
-            new_text = _fetch_text(sec["url"])
-        except Exception as e:
-            execute(
-                "UPDATE fca_sections SET last_checked = %s WHERE id = %s",
-                (now, sec["id"]),
-            )
-            changes.append({"section": sec["section_name"], "url": sec["url"], "error": str(e)})
-            continue
-
-        new_hash = _hash(new_text)
-        old_hash = sec["content_hash"]
-
-        if old_hash is not None and old_hash != new_hash:
-            change_row = execute(
-                """INSERT INTO fca_change_log (section_id, old_hash, new_hash, summary)
-                   VALUES (%s, %s, %s, %s) RETURNING id""",
-                (
-                    sec["id"],
-                    old_hash,
-                    new_hash,
-                    f"Content change detected in {sec['section_name']}",
-                ),
-                returning=True,
-            )
-            change_id = change_row["id"]
-
-            affected_batches = fetch_all(
-                """SELECT id FROM generation_batches
-                   WHERE fca_sections_snapshot ->> %s = %s""",
-                (sec["section_key"], old_hash),
-            )
-
-            flagged_post_ids = []
-            for b in affected_batches:
-                posts = fetch_all(
-                    "SELECT id FROM generated_posts WHERE batch_id = %s AND status = 'active'",
-                    (b["id"],),
+    with ThreadPoolExecutor(max_workers=min(8, len(sections) or 1)) as pool:
+        fetch_results = pool.map(_fetch_text_result, (sec["url"] for sec in sections))
+        for sec, (new_text, error) in zip(sections, fetch_results):
+            if error:
+                execute(
+                    "UPDATE fca_sections SET last_checked = %s WHERE id = %s",
+                    (now, sec["id"]),
                 )
-                for p in posts:
-                    execute(
-                        "UPDATE generated_posts SET status = 'flagged_for_review' WHERE id = %s",
-                        (p["id"],),
-                    )
-                    execute(
-                        "INSERT INTO post_flags (post_id, change_log_id) VALUES (%s, %s)",
-                        (p["id"], change_id),
-                    )
-                    flagged_post_ids.append(p["id"])
+                changes.append(
+                    {"section": sec["section_name"], "url": sec["url"], "error": str(error)}
+                )
+                continue
 
-            changes.append(
-                {
-                    "section": sec["section_name"],
-                    "url": sec["url"],
-                    "change_log_id": change_id,
-                    "flagged_post_ids": flagged_post_ids,
-                }
+            assert new_text is not None
+            new_hash = _hash(new_text)
+            old_hash = sec["content_hash"]
+
+            if old_hash is not None and old_hash != new_hash:
+                change_row = execute(
+                    """INSERT INTO fca_change_log (section_id, old_hash, new_hash, summary)
+                       VALUES (%s, %s, %s, %s) RETURNING id""",
+                    (
+                        sec["id"],
+                        old_hash,
+                        new_hash,
+                        f"Content change detected in {sec['section_name']}",
+                    ),
+                    returning=True,
+                )
+                change_id = change_row["id"]
+
+                flagged = fetch_one(
+                    """WITH affected_posts AS (
+                           SELECT gp.id
+                           FROM generation_batches gb
+                           JOIN generated_posts gp ON gp.batch_id = gb.id
+                           WHERE gb.fca_sections_snapshot @> jsonb_build_object(%s, %s)
+                             AND gp.status = 'active'
+                       ),
+                       updated_posts AS (
+                           UPDATE generated_posts gp
+                           SET status = 'flagged_for_review'
+                           FROM affected_posts ap
+                           WHERE gp.id = ap.id
+                           RETURNING gp.id
+                       ),
+                       inserted_flags AS (
+                           INSERT INTO post_flags (post_id, change_log_id)
+                           SELECT id, %s FROM updated_posts
+                           RETURNING post_id
+                       )
+                       SELECT COUNT(*) AS flagged_count FROM inserted_flags""",
+                    (sec["section_key"], old_hash, change_id),
+                )
+
+                changes.append(
+                    {
+                        "section": sec["section_name"],
+                        "url": sec["url"],
+                        "change_log_id": change_id,
+                        "flagged_count": flagged["flagged_count"],
+                    }
+                )
+
+            execute(
+                """UPDATE fca_sections
+                   SET content_text = %s,
+                       content_hash = %s,
+                       last_checked = %s,
+                       last_changed = CASE WHEN content_hash IS DISTINCT FROM %s
+                                            THEN %s ELSE last_changed END
+                   WHERE id = %s""",
+                (new_text, new_hash, now, new_hash, now, sec["id"]),
             )
-
-        execute(
-            """UPDATE fca_sections
-               SET content_text = %s,
-                   content_hash = %s,
-                   last_checked = %s,
-                   last_changed = CASE WHEN content_hash IS DISTINCT FROM %s
-                                        THEN %s ELSE last_changed END
-               WHERE id = %s""",
-            (new_text, new_hash, now, new_hash, now, sec["id"]),
-        )
 
     return changes

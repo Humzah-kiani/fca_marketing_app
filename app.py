@@ -7,11 +7,11 @@ from PIL import Image
 
 from post_studio_ai import post_studio_ai_ui
 from direct_social_publisher import render_direct_social_publisher
-from post_tracker import carousel_slides, render_post_tracker
+from post_tracker import carousel_slides, publish_history_post, render_post_tracker
 from login_app import require_login
 
 from config import AI_PROVIDER, GEMINI_MODEL, OLLAMA_MODEL
-from db import init_db, fetch_all, execute
+from db import init_db, fetch_all, fetch_one, execute
 from compliance_validator import validate_posts
 from fca_monitor import (
     FCA_SECTIONS,
@@ -542,6 +542,20 @@ if active_section == "History":
                         st.write(slide_text)
             else:
                 st.write(r["post_text"])
+            if is_flagged:
+                st.button(
+                    "Publish",
+                    key=f"history_publish_{r['post_id']}",
+                    disabled=True,
+                    help="This post must be reviewed before it can be published.",
+                )
+            else:
+                st.button(
+                    "Publish",
+                    key=f"history_publish_{r['post_id']}",
+                    on_click=publish_history_post,
+                    args=(st, r, st.session_state.auth_user_row["advisor_id"]),
+                )
 
 # ------------------------------------------------------------ Monitor tab
 if active_section == "Compliance Monitor":
@@ -577,16 +591,32 @@ if active_section == "Compliance Monitor":
                 else:
                     st.warning(
                         f"Change detected in **{c['section']}** ({c['url']}). "
-                        f"{len(c.get('flagged_post_ids', []))} previously generated post(s) "
+                        f"{c.get('flagged_count', 0)} previously generated post(s) "
                         f"flagged for review."
                     )
 
     st.subheader("Change log")
+    log_count = fetch_one("SELECT COUNT(*) AS total FROM fca_change_log")["total"]
+    page_size = 50
+    page_count = max(1, (log_count + page_size - 1) // page_size)
+    page_key = "compliance_change_log_page"
+    if st.session_state.get(page_key, 1) > page_count:
+        st.session_state[page_key] = page_count
+    page = st.number_input(
+        "Change log page",
+        min_value=1,
+        max_value=page_count,
+        step=1,
+        key=page_key,
+    )
+    st.caption(f"Page {page} of {page_count} · {log_count} change(s)")
     log = fetch_all(
         """SELECT fcl.id, fcl.detected_at, fs.section_name, fs.url, fcl.summary
            FROM fca_change_log fcl
            JOIN fca_sections fs ON fs.id = fcl.section_id
-           ORDER BY fcl.detected_at DESC"""
+           ORDER BY fcl.detected_at DESC, fcl.id DESC
+           LIMIT %s OFFSET %s""",
+        (page_size, (page - 1) * page_size),
     )
     if not log:
         st.info("No changes logged yet.")

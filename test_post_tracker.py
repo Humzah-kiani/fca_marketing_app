@@ -66,6 +66,57 @@ def test_edit_action_selects_record_and_opens_its_editor():
     assert state["tracker_mode_9"] == "Edit slides"
 
 
+def test_publish_history_post_prefills_publisher_and_routes_to_publish(monkeypatch):
+    monkeypatch.setattr(
+        post_tracker,
+        "fetch_one",
+        lambda _query, _params: {
+            "post_text": "Slide 1: First\nSlide 2: Second",
+            "status": "active",
+            "format_type": "Carousel",
+            "carousel_slide_count": 2,
+        },
+    )
+    state = {}
+    messages = []
+    st = SimpleNamespace(
+        session_state=state,
+        error=lambda message: messages.append(message),
+    )
+
+    post_tracker.publish_history_post(st, {"post_id": 12}, advisor_id=7)
+
+    assert state["dsp_default_caption"] == "Slide 1: First\nSlide 2: Second"
+    assert state["dsp_default_format"] == "Carousel"
+    assert state["dsp_default_count"] == 2
+    assert state["app_section"] == "Publish"
+    assert messages == []
+
+
+def test_publish_history_post_blocks_posts_marked_for_review(monkeypatch):
+    monkeypatch.setattr(
+        post_tracker,
+        "fetch_one",
+        lambda _query, _params: {
+            "post_text": "Needs review",
+            "status": "flagged_for_review",
+            "format_type": "Post",
+            "carousel_slide_count": None,
+        },
+    )
+    state = {}
+    messages = []
+    st = SimpleNamespace(
+        session_state=state,
+        error=lambda message: messages.append(message),
+    )
+
+    post_tracker.publish_history_post(st, {"post_id": 13}, advisor_id=7)
+
+    assert state == {}
+    assert messages == ["This post needs compliance review before it can be published."]
+
+
 def test_save_record_scopes_edits_to_the_advisers_posts(monkeypatch):
     executed = {}
     monkeypatch.setattr(

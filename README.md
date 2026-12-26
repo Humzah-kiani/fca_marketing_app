@@ -7,6 +7,7 @@ The app includes a direct social publisher in the **Publish** workspace. It uses
 - Image/video posts, Reels, supported carousels, and Stories where the platform API supports them
 - Account connection through Meta and LinkedIn OAuth; access tokens are encrypted at rest
 - Immediate or scheduled publishing, with a timestamped queue and explicit publish confirmation
+- History posts can be sent to the publisher composer with their text prefilled; media selection and confirmation remain required
 - Optional links to finish composing on each platform's own site; media must be attached there manually
 
 ## Setup
@@ -39,9 +40,13 @@ Legacy single-account access tokens are supported as an optional fallback. Platf
 
 In **Publish → Media library**, upload JPG, PNG, GIF, MP4, MOV, or M4V files (up to 100 MB each). Set `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in deployment secrets to enable uploads. The app saves media to Cloudinary and records it in the shared publisher library; select saved files from **Compose & schedule**. Existing direct public HTTPS URLs are still supported.
 
+Use **Publish** on an active item in **History** to open the publisher with its text prefilled. Posts flagged for compliance review cannot be sent from History; resolve the review first. Choose the destination and media in the publisher, then explicitly confirm before the job is queued.
+
 Cloudinary media URLs are public so Instagram, Facebook, and LinkedIn can retrieve them. Do not upload confidential or client-sensitive files. For hosted deployments, configure `SCHEDULER_DB` to point to persistent storage so the shared saved-media library and scheduled queue survive app restarts. Cloudinary limits the standard upload endpoint to files up to 100 MB; larger files need a separate chunked-upload configuration.
 
 The queue runs in the Streamlit server process while it is running; reliable scheduled publishing requires an always-on server or the module's `--worker` process sharing the same database.
+
+The Compliance Monitor fetches tracked guidance concurrently (up to eight requests at a time), bulk-flags affected generated posts, and shows the change log in pages of 50 entries.
 
 Publishing creates real posts that may not be undoable through the API. Review the content and media before confirming, and route financial promotions through the firm's compliance approval process before publication.
 

@@ -170,6 +170,7 @@ The **Publish** workspace uses [direct_social_publisher.py](./direct_social_publ
 - Uploaded media is publicly accessible so the social platforms can retrieve it. Do not upload confidential or client-sensitive files. Each standard upload is limited to 100 MB.
 - For hosted deployments, point `SCHEDULER_DB` to persistent storage so connected account tokens, the saved-media library, and scheduled queue survive app restarts.
 - The compose view supports posts, Reels, scheduled posts, carousels, and Stories where supported by the selected platform. LinkedIn publishes a selected Reel as a regular video post.
+- **History → Publish** preloads active generated post text in the publisher; users still select the destination and media and confirm before queueing. Posts flagged for review are blocked.
 - Optional platform links open the selected service so users can finish posting there; media is not transferred or attached automatically.
 - A confirmation checkbox is required before jobs are queued. The queue records timestamps and statuses; a scheduler in the Streamlit server process publishes due jobs. Run the module's `--worker` process with the same persistent SQLite database if scheduled jobs must continue when the UI server is unavailable.
 - Never commit OAuth credentials, tokens, the encryption key, or the generated `social_queue.db` file. Review and approve financial promotions through the firm's compliance process before publishing.
@@ -217,7 +218,8 @@ Tracks underlying regulatory guidance documents and detects changes.
 
 #### Operating Controls:
 - **Run Compliance Check Now**: Instantly re-fetches live web pages and PDFs, calculates current SHA-256 hashes, logs changes, and flags stale posts.
-- **Change Log**: Displays historic change records with timestamps, section names, URLs, and summaries.
+- **Change Log**: Displays historic change records with timestamps, section names, URLs, and summaries, paged 50 records at a time.
+- Guidance pages are fetched concurrently (up to eight at a time); affected posts are flagged in a bulk database operation backed by a JSONB index.
 
 ---
 

@@ -1,7 +1,7 @@
 """Browse and edit generated post records."""
 import re
 
-from db import execute, fetch_all
+from db import execute, fetch_all, fetch_one
 
 
 def carousel_slides(post_text: str) -> list[str]:
@@ -40,6 +40,32 @@ def _edit_in_tracker(st, record: dict) -> None:
     st.session_state["tracker_selected_post_id"] = record["post_id"]
     mode = "Edit slides" if str(record["format_type"]).lower() == "carousel" else "Edit text"
     st.session_state[f"tracker_mode_{record['post_id']}"] = mode
+
+
+def publish_history_post(st, record: dict, advisor_id: int) -> None:
+    current = fetch_one(
+        """SELECT gp.post_text, gp.status, gb.format_type, gb.carousel_slide_count
+           FROM generated_posts gp
+           JOIN generation_batches gb ON gb.id = gp.batch_id
+           WHERE gp.id = %s AND gb.advisor_id = %s""",
+        (record["post_id"], advisor_id),
+    )
+    if not current:
+        st.error("This post is unavailable or does not belong to your account.")
+        return
+    if current["status"] != "active":
+        st.error("This post needs compliance review before it can be published.")
+        return
+
+    is_carousel = str(current["format_type"]).lower() == "carousel"
+    st.session_state["dsp_default_caption"] = current["post_text"]
+    st.session_state["dsp_default_format"] = "Carousel" if is_carousel else "Post"
+    if is_carousel:
+        slide_count = current["carousel_slide_count"] or len(
+            carousel_slides(current["post_text"])
+        )
+        st.session_state["dsp_default_count"] = min(20, max(2, slide_count))
+    st.session_state["app_section"] = "Publish"
 
 
 def render_post_tracker(st, advisor_id: int) -> None:
