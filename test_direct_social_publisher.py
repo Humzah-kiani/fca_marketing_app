@@ -122,6 +122,50 @@ def test_shared_connected_account_token_is_encrypted(monkeypatch, tmp_path):
     assert "secret-access-token" not in rows[0]["access_token_enc"]
 
 
+def test_accounts_view_renders_connection_setup(monkeypatch):
+    class FakeColumn:
+        def markdown(self, *_args, **_kwargs):
+            pass
+
+        def info(self, *_args, **_kwargs):
+            pass
+
+        def caption(self, *_args, **_kwargs):
+            pass
+
+    class FakeStreamlit:
+        session_state = {}
+
+        def __init__(self):
+            self.messages = []
+
+        def info(self, message):
+            self.messages.append(message)
+
+        def caption(self, *_args, **_kwargs):
+            pass
+
+        def columns(self, *_args, **_kwargs):
+            return (FakeColumn(), FakeColumn(), FakeColumn())
+
+    fake_st = FakeStreamlit()
+    rendered_forms = []
+    monkeypatch.setattr(publisher, "st", fake_st)
+    monkeypatch.setattr(publisher, "get_account", lambda _platform: None)
+    monkeypatch.setattr(publisher, "_legacy_secret_connected", lambda _platform: False)
+    monkeypatch.setattr(publisher, "_oauth_ready", lambda _group: False)
+    monkeypatch.setattr(
+        publisher,
+        "_credentials_forms",
+        lambda key, platforms: rendered_forms.append((key, platforms)),
+    )
+
+    publisher._accounts_view("dsp_default", publisher.PLATFORMS)
+
+    assert rendered_forms == [("dsp_default", publisher.PLATFORMS)]
+    assert any("shared with everyone" in message for message in fake_st.messages)
+
+
 def test_oauth_urls_use_app_level_client_ids_without_exposing_secrets(monkeypatch, tmp_path):
     configure_oauth_test(monkeypatch, tmp_path)
 

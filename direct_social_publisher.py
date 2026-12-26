@@ -1284,6 +1284,8 @@ def _accounts_view(kp: str, allowed: list[str]) -> None:
     if flash:
         getattr(st, flash[0])(flash[1])
 
+    st.info("Connected social accounts, saved media, and the publishing queue are shared "
+            "with everyone who can access this app.")
     st.caption("Connect your Facebook Page and linked professional Instagram account using official Meta login.")
 
     groups_shown: set[str] = set()
@@ -1343,6 +1345,8 @@ def _accounts_view(kp: str, allowed: list[str]) -> None:
                 st.rerun()
             except Exception as exc:
                 st.error(f"Couldn't finish connecting: {exc}")
+
+    _credentials_forms(kp, allowed)
 
 
 
