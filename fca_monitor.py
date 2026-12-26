@@ -17,7 +17,9 @@ How the flagging works:
 import datetime
 import hashlib
 import io
+import re
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -59,6 +61,16 @@ FCA_SECTIONS = {
         "url": "https://www.fca.org.uk/publication/finalised-guidance/fg22-5.pdf",
     },
 }
+_RULEBOOK_ENTRY_RE = re.compile(
+    r"\*\*(?P<name>[^*\r\n]+)\*\* — "
+    r"\[(?P<link>https://[^\]\s]+)\]\((?P<url>https://[^)\s]+)\)"
+)
+_FCA_HOSTS = {
+    "fca.org.uk",
+    "www.fca.org.uk",
+    "handbook.fca.org.uk",
+    "www.handbook.fca.org.uk",
+}
 
 
 def _extract_pdf_text(pdf_bytes: bytes) -> str:
@@ -90,6 +102,47 @@ def _fetch_text(url: str) -> str:
 
 def _hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def add_rulebook_section(entry: str) -> str:
+    """Validate and persist a user-supplied FCA rulebook Markdown entry."""
+    match = _RULEBOOK_ENTRY_RE.fullmatch(entry.strip())
+    if not match:
+        raise ValueError(
+            "Use **Section name** — [https://FCA-URL](https://FCA-URL), "
+            "with the same FCA URL in both link positions."
+        )
+
+    section_name = match.group("name").strip()
+    link_url = match.group("link")
+    url = match.group("url")
+    if not section_name or link_url != url:
+        raise ValueError(
+            "The section name is required and the Markdown link URL must match its target."
+        )
+
+    parsed_url = urlparse(url)
+    if parsed_url.scheme != "https" or parsed_url.netloc.lower() not in _FCA_HOSTS:
+        raise ValueError("Rulebook links must use an official FCA HTTPS domain.")
+
+    existing = fetch_one(
+        "SELECT section_key FROM fca_sections WHERE url = %s",
+        (url,),
+    )
+    if existing:
+        raise ValueError("This rulebook URL is already being monitored.")
+
+    section_key = "CUSTOM_" + hashlib.sha256(
+        f"{section_name}\n{url}".encode("utf-8")
+    ).hexdigest()[:16].upper()
+    execute(
+        """INSERT INTO fca_sections
+               (section_key, section_name, url, content_text, content_hash,
+                last_checked, last_changed)
+           VALUES (%s, %s, %s, NULL, NULL, NULL, NULL)""",
+        (section_key, section_name, url),
+    )
+    return section_key
 
 
 def _fetch_text_result(url: str) -> tuple[str | None, Exception | None]:

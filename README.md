@@ -42,6 +42,10 @@ In **Publish → Media library**, upload JPG, PNG, GIF, MP4, MOV, or M4V files (
 
 Use **Publish** on an active item in **History** to open the publisher with its text prefilled. Posts flagged for compliance review cannot be sent from History; resolve the review first. Choose the destination and media in the publisher, then explicitly confirm before the job is queued.
 
+**Post Tracker** also has a **Publish** action for active posts, routed through the same publisher composer and confirmation flow.
+
+In **Compliance Monitor**, add further FCA guidance pages using this exact format: `**COBS 11 — Records and compliance monitoring** — [https://www.handbook.fca.org.uk/handbook/COBS/11/](https://www.handbook.fca.org.uk/handbook/COBS/11/)`. Use an official FCA HTTPS domain, and enter the same URL as both the Markdown link label and destination. New entries are fetched the next time you run a compliance check.
+
 Cloudinary media URLs are public so Instagram, Facebook, and LinkedIn can retrieve them. Do not upload confidential or client-sensitive files. For hosted deployments, configure `SCHEDULER_DB` to point to persistent storage so the shared saved-media library and scheduled queue survive app restarts. Cloudinary limits the standard upload endpoint to files up to 100 MB; larger files need a separate chunked-upload configuration.
 
 The queue runs in the Streamlit server process while it is running; reliable scheduled publishing requires an always-on server or the module's `--worker` process sharing the same database.

@@ -89,14 +89,17 @@ def render_post_tracker(st, advisor_id: int) -> None:
         st.info("No generated post records yet.")
         return
 
-    headers = st.columns([0.8, 0.8, 1.2, 0.8, 1.5, 1.0, 0.7, 0.7])
+    headers = st.columns([0.8, 0.8, 1.2, 0.8, 1.5, 1.0, 0.7, 0.7, 1.0])
     for column, label in zip(
         headers,
-        ["Serial No.", "Batch ID", "Category", "Format", "Created", "Status", "View", "Edit"],
+        [
+            "Serial No.", "Batch ID", "Category", "Format", "Created", "Status",
+            "View", "Edit", "Publish",
+        ],
     ):
         column.markdown(f"**{label}**")
     for record in records:
-        columns = st.columns([0.8, 0.8, 1.2, 0.8, 1.5, 1.0, 0.7, 0.7])
+        columns = st.columns([0.8, 0.8, 1.2, 0.8, 1.5, 1.0, 0.7, 0.7, 1.0])
         columns[0].write(record["post_id"])
         columns[1].write(record["batch_id"])
         columns[2].write(record["category"])
@@ -115,6 +118,19 @@ def render_post_tracker(st, advisor_id: int) -> None:
             key=f"tracker_edit_action_{record['post_id']}",
             on_click=_edit_in_tracker,
             args=(st, record),
+            use_container_width=True,
+        )
+        columns[8].button(
+            "Publish",
+            key=f"tracker_publish_{record['post_id']}",
+            disabled=record["status"] != "active",
+            help=(
+                "This post must be reviewed before it can be published."
+                if record["status"] != "active"
+                else None
+            ),
+            on_click=publish_history_post,
+            args=(st, record, advisor_id),
             use_container_width=True,
         )
 

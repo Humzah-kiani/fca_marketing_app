@@ -129,7 +129,9 @@ The **Post Tracker** lists each saved generated item with a serial number, batch
 category, format, creation time, and status. Use the row's **View** action to open
 that item directly in **Design Post**. Use **Edit** to open its copy editor in the
 tracker. Carousel records show every slide and allow slide-by-slide edits. Saving
-edited copy marks the record for compliance review.
+edited copy marks the record for compliance review. The row's **Publish** action opens
+the publisher with active post text prefilled; flagged posts are disabled and checked
+again before the handoff.
 
 ---
 
@@ -217,6 +219,7 @@ Tracks underlying regulatory guidance documents and detects changes.
 - **FG22/5**: Consumer Duty Guidance (PDF Guidance).
 
 #### Operating Controls:
+- **Add Rulebook Section**: Add an official FCA HTTPS page using `**Section name** — [https://FCA-URL](https://FCA-URL)`; the Markdown link label and destination must match. New entries are included in future compliance checks and generation snapshots.
 - **Run Compliance Check Now**: Instantly re-fetches live web pages and PDFs, calculates current SHA-256 hashes, logs changes, and flags stale posts.
 - **Change Log**: Displays historic change records with timestamps, section names, URLs, and summaries, paged 50 records at a time.
 - Guidance pages are fetched concurrently (up to eight at a time); affected posts are flagged in a bulk database operation backed by a JSONB index.

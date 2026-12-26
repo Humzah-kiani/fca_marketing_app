@@ -14,7 +14,7 @@ from config import AI_PROVIDER, GEMINI_MODEL, OLLAMA_MODEL
 from db import init_db, fetch_all, fetch_one, execute
 from compliance_validator import validate_posts
 from fca_monitor import (
-    FCA_SECTIONS,
+    add_rulebook_section,
     ensure_sections_seeded,
     get_current_snapshot,
     get_sections_reference_text,
@@ -410,13 +410,15 @@ if active_section == "Generate":
             if posts:
                 used_clauses = [
                     {
-                        "section_key": key,
-                        "section_name": meta.get("name", key),
-                        "url": meta.get("url"),
-                        "content_hash": snapshot.get(key),
+                        "section_key": section["section_key"],
+                        "section_name": section["section_name"],
+                        "url": section["url"],
+                        "content_hash": snapshot.get(section["section_key"]),
                     }
-                    for key, meta in FCA_SECTIONS.items()
-                    if key in snapshot
+                    for section in fetch_all(
+                        "SELECT section_key, section_name, url FROM fca_sections"
+                    )
+                    if section["section_key"] in snapshot
                 ]
                 batch = execute(
                     """INSERT INTO generation_batches
@@ -560,9 +562,51 @@ if active_section == "History":
 # ------------------------------------------------------------ Monitor tab
 if active_section == "Compliance Monitor":
     st.subheader("FCA Handbook sections tracked")
-    sections = fetch_all(
-        "SELECT section_key, section_name, url, last_checked, last_changed FROM fca_sections"
+    st.caption(
+        "Add official FCA rulebook sections using the required Markdown format. "
+        "The URL must appear identically in the link label and target."
     )
+    with st.form("add_rulebook_section_form", clear_on_submit=True):
+        rulebook_entry = st.text_input(
+            "Rulebook entry",
+            placeholder=(
+                "**COBS 11 — Records and compliance monitoring** — "
+                "[https://www.handbook.fca.org.uk/handbook/COBS/11/]"
+                "(https://www.handbook.fca.org.uk/handbook/COBS/11/)"
+            ),
+        )
+        add_rulebook = st.form_submit_button("Add rulebook section")
+    if add_rulebook:
+        try:
+            add_rulebook_section(rulebook_entry)
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            st.success("Rulebook section added. Run a compliance check to fetch its current text.")
+
+    section_count = fetch_one("SELECT COUNT(*) AS total FROM fca_sections")["total"]
+    sections_page_size = 50
+    sections_page_count = max(
+        1, (section_count + sections_page_size - 1) // sections_page_size
+    )
+    sections_page_key = "compliance_sections_page"
+    if st.session_state.get(sections_page_key, 1) > sections_page_count:
+        st.session_state[sections_page_key] = sections_page_count
+    sections_page = st.number_input(
+        "Tracked sections page",
+        min_value=1,
+        max_value=sections_page_count,
+        step=1,
+        key=sections_page_key,
+    )
+    sections = fetch_all(
+        """SELECT section_key, section_name, url, last_checked, last_changed
+           FROM fca_sections
+           ORDER BY section_key
+           LIMIT %s OFFSET %s""",
+        (sections_page_size, (sections_page - 1) * sections_page_size),
+    )
+    st.caption(f"Page {sections_page} of {sections_page_count} · {section_count} tracked section(s)")
     if not sections:
         st.info("Sections not seeded yet.")
     else:
